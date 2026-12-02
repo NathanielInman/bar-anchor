@@ -36,6 +36,7 @@ mod testing;
 
 pub use place::{Rect, SIDE_MARGIN, place};
 use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 /// The screen edge the bar is on.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -93,26 +94,103 @@ pub struct BarHint {
 }
 
 /// The compositor whose IPC answers here: `Hyprland`, `niri` or `sway`.
+///
+/// A compositor started inside another inherits the outer one's variables,
+/// so one that serves a different `WAYLAND_DISPLAY` than ours only counts
+/// when no other answers.
 pub fn compositor() -> Option<&'static str> {
-    if hypr::socket().is_some() {
-        Some("Hyprland")
-    } else if niri::socket().is_some() {
-        Some("niri")
-    } else if sway::socket().is_some() {
-        Some("sway")
-    } else {
-        None
+    candidates()
+        .into_iter()
+        .find(|c| c.answers())
+        .map(|c| c.name)
+}
+
+/// Whether this session looks like Hyprland's, without asking it.
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+pub(crate) fn expects_hyprland() -> bool {
+    candidates().first().is_some_and(|c| c.name == HYPRLAND)
+}
+
+const HYPRLAND: &str = "Hyprland";
+const NIRI: &str = "niri";
+const SWAY: &str = "sway";
+
+#[derive(Debug, Clone, PartialEq)]
+struct Candidate {
+    name: &'static str,
+    socket: PathBuf,
+    /// It serves another display than the one this process is on.
+    elsewhere: bool,
+}
+
+impl Candidate {
+    #[cfg(unix)]
+    fn answers(&self) -> bool {
+        ipc::answers(&self.socket)
     }
+
+    #[cfg(not(unix))]
+    fn answers(&self) -> bool {
+        false
+    }
+}
+
+/// The compositors with a socket here, the likeliest first.
+fn candidates() -> Vec<Candidate> {
+    let ours = std::env::var("WAYLAND_DISPLAY").ok();
+    let hypr = hypr::socket().map(|s| (hypr::display(&s), s));
+    let niri = niri::socket().map(|s| (niri::display(&s), s));
+    let sway = sway::socket().map(|s| (None, s));
+    order(
+        ours.as_deref(),
+        [(HYPRLAND, hypr), (NIRI, niri), (SWAY, sway)],
+    )
+}
+
+type Found = Option<(Option<String>, PathBuf)>;
+
+fn order(ours: Option<&str>, found: [(&'static str, Found); 3]) -> Vec<Candidate> {
+    // It may be a path.
+    let ours = ours
+        .map(|d| d.rsplit('/').next().unwrap_or(d))
+        .filter(|d| !d.is_empty());
+    let mut all: Vec<_> = found
+        .into_iter()
+        .filter_map(|(name, f)| {
+            let (display, socket) = f?;
+            Some(Candidate {
+                name,
+                socket,
+                elsewhere: matches!((ours, display), (Some(o), Some(d)) if o != d),
+            })
+        })
+        .collect();
+    all.sort_by_key(|c| c.elsewhere);
+    all
 }
 
 /// Where the panel should open, from whichever compositor runs. `None` under
 /// a compositor this crate cannot ask; the panel then opens centered.
-pub fn anchor(namespace: &str, hint: BarHint, center: bool) -> Option<Anchor> {
-    match compositor()? {
-        "Hyprland" => hypr::anchor(namespace, center),
-        "niri" => niri::anchor(hint, center),
-        _ => sway::anchor(hint, center),
-    }
+///
+/// `bar_namespace` is the bar's layer-shell namespace (`waybar` unless the
+/// bar's config sets another), not the drawer's: Hyprland's layers are
+/// searched for it to learn which edge the bar is on.
+pub fn anchor(bar_namespace: &str, hint: BarHint, center: bool) -> Option<Anchor> {
+    let all = candidates();
+    let here = all.iter().any(|c| !c.elsewhere && c.answers());
+    all.iter()
+        .filter(|c| !(here && c.elsewhere))
+        .find_map(|c| match c.name {
+            HYPRLAND => hypr::anchor(bar_namespace, center),
+            NIRI => niri::anchor(hint, center),
+            _ => sway::anchor(hint, center),
+        })
+}
+
+/// The side that reserves the most space, if any does.
+pub(crate) fn widest(reserved: &[f64; 4]) -> Option<Edge> {
+    let idx = (0..4).max_by(|a, b| reserved[*a].total_cmp(&reserved[*b]))?;
+    (reserved[idx] > 0.0).then(|| [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom][idx])
 }
 
 /// A point on the bar, in monitor-local pixels, standing in for the click:
@@ -151,7 +229,7 @@ pub(crate) fn along_bar(
 /// `BAR_ANCHOR_RUNTIME_DIR`: where a development build keeps what it shares
 /// with other drawers, to leave the installed ones alone.
 #[cfg(unix)]
-fn runtime_override() -> Option<std::path::PathBuf> {
+fn runtime_override() -> Option<PathBuf> {
     std::env::var_os("BAR_ANCHOR_RUNTIME_DIR")
         .filter(|v| !v.is_empty())
         .map(Into::into)

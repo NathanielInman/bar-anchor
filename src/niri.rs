@@ -40,6 +40,17 @@ fn query_at(path: &std::path::Path, request: &str) -> Result<String> {
     Ok(line)
 }
 
+/// The Wayland display the niri at `socket` serves, from the socket's name
+/// (`niri.wayland-1.1234.sock`).
+pub(crate) fn display(socket: &std::path::Path) -> Option<String> {
+    let name = socket.file_name()?.to_str()?;
+    let (display, _pid) = name
+        .strip_prefix("niri.")?
+        .strip_suffix(".sock")?
+        .rsplit_once('.')?;
+    Some(display.to_owned())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct Logical {
     width: f64,

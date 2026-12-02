@@ -45,6 +45,14 @@ pub(crate) fn query_at(path: &std::path::Path, cmd: &str) -> Result<String> {
     Ok(out)
 }
 
+/// The Wayland display the Hyprland at `socket` serves: the second line of
+/// the lock file next to it.
+pub(crate) fn display(socket: &std::path::Path) -> Option<String> {
+    let lock = std::fs::read_to_string(socket.with_file_name("hyprland.lock")).ok()?;
+    let name = lock.lines().nth(1)?.trim();
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Monitor {
     pub name: String,
