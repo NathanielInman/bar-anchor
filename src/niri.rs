@@ -165,4 +165,32 @@ mod tests {
         let off = r#"{"Ok":{"FocusedOutput":{"name":"DP-1","logical":null}}}"#;
         assert!(compute_anchor(off, BarHint::default(), false).is_err());
     }
+
+    #[test]
+    fn the_socket_names_the_display() {
+        let of = |s: &str| display(std::path::Path::new(s));
+        assert_eq!(
+            of("/run/user/1000/niri.wayland-1.4242.sock").as_deref(),
+            Some("wayland-1")
+        );
+        assert_eq!(of("/run/user/1000/other.sock"), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn asks_for_one_line() {
+        use std::os::unix::net::UnixListener;
+        let d = crate::testing::Scratch::new("niri");
+        let path = d.join("s.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(&s).read_line(&mut line).unwrap();
+            (&s).write_all(b"{\"Ok\":1}\nmore").unwrap();
+            line
+        });
+        assert_eq!(query_at(&path, "FocusedOutput").unwrap(), "{\"Ok\":1}\n");
+        assert_eq!(t.join().unwrap(), "\"FocusedOutput\"\n");
+    }
 }

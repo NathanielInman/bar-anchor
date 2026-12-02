@@ -128,11 +128,19 @@ pub fn compute_anchor(
             // Each inset is a bar plus that side's gap. The IPC has no gaps,
             // so the thinnest side (no bar, gap only) stands in for them.
             let gap = insets.iter().cloned().fold(f64::INFINITY, f64::min);
-            insets.map(|i| (i - gap).max(0.0))
+            let mut r = insets.map(|i| (i - gap).max(0.0));
+            // `gaps horizontal` makes the sides thicker than top and bottom.
+            // Equal sides are that, not a pair of identical side bars.
+            if r[0] == r[2] {
+                (r[0], r[2]) = (0.0, 0.0);
+            }
+            r
         }
         None => [0.0; 4],
     };
-    let edge = hint.edge.unwrap_or_else(|| widest(&reserved, Edge::Top));
+    let edge = hint
+        .edge
+        .unwrap_or_else(|| crate::widest(&reserved).unwrap_or(Edge::Top));
     let (x, y) = crate::along_bar(edge, o.width, o.height, &reserved, hint.along);
     Ok(Anchor {
         monitor: Some(out.name.clone()),
@@ -145,18 +153,6 @@ pub fn compute_anchor(
         center,
         ..Anchor::default()
     })
-}
-
-/// The side that reserves the most space, or `fallback` when none does.
-fn widest(reserved: &[f64; 4], fallback: Edge) -> Edge {
-    let idx = (0..4)
-        .max_by(|a, b| reserved[*a].partial_cmp(&reserved[*b]).unwrap())
-        .unwrap_or(1);
-    if reserved[idx] <= 0.0 {
-        fallback
-    } else {
-        [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom][idx]
-    }
 }
 
 /// Asks sway for the current anchor. `None` outside sway.
@@ -231,5 +227,62 @@ mod tests {
         assert_eq!(a.reserved, [0.0; 4]);
         assert_eq!(a.edge, Edge::Top);
         assert!(compute_anchor("[]", "[]", BarHint::default(), false).is_err());
+    }
+
+    fn reserved(insets: [f64; 4]) -> Anchor {
+        let [l, t, r, b] = insets;
+        let outputs = r#"[{"name":"DP-1","active":true,"focused":true,"rect":{"x":0,"y":0,"width":1920,"height":1080},"current_workspace":"1"}]"#;
+        let workspaces = format!(
+            r#"[{{"name":"1","output":"DP-1","focused":true,"rect":{{"x":{l},"y":{t},"width":{},"height":{}}}}}]"#,
+            1920.0 - l - r,
+            1080.0 - t - b
+        );
+        compute_anchor(outputs, &workspaces, BarHint::default(), false).unwrap()
+    }
+
+    #[test]
+    fn horizontal_gaps_are_not_bars() {
+        let a = reserved([100.0, 0.0, 100.0, 30.0]);
+        assert_eq!(a.edge, Edge::Bottom);
+        assert_eq!(a.reserved, [0.0, 0.0, 0.0, 30.0]);
+        assert_eq!(a.x, 960.0);
+        let a = reserved([100.0, 5.0, 100.0, 5.0]);
+        assert_eq!((a.edge, a.reserved), (Edge::Top, [0.0; 4]));
+        // A side bar, and bars on both ends, stay.
+        assert_eq!(reserved([46.0, 6.0, 6.0, 6.0]).reserved[0], 40.0);
+        assert_eq!(
+            reserved([0.0, 30.0, 0.0, 30.0]).reserved,
+            [0.0, 30.0, 0.0, 30.0]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn reads_one_framed_reply() {
+        use std::os::unix::net::UnixListener;
+        let d = crate::testing::Scratch::new("sway");
+        let path = d.join("s.sock");
+        let l = UnixListener::bind(&path).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut asked = vec![];
+            for (magic, len) in [(MAGIC, 5u32), (MAGIC, u32::MAX), (b"i3-ipd", 5)] {
+                let (mut s, _) = l.accept().unwrap();
+                let mut head = [0u8; 14];
+                s.read_exact(&mut head).unwrap();
+                asked.push(head);
+                s.write_all(magic).unwrap();
+                s.write_all(&len.to_ne_bytes()).unwrap();
+                s.write_all(&GET_OUTPUTS.to_ne_bytes()).unwrap();
+                s.write_all(b"[\"x\"]and more").unwrap();
+            }
+            asked
+        });
+        assert_eq!(query_at(&path, GET_OUTPUTS).unwrap(), "[\"x\"]");
+        assert!(query_at(&path, GET_OUTPUTS).is_err(), "an absurd length");
+        assert!(query_at(&path, GET_OUTPUTS).is_err(), "another protocol");
+        let asked = t.join().unwrap();
+        assert_eq!(&asked[0][..6], b"i3-ipc");
+        assert_eq!(asked[0][6..10], [0; 4]);
+        assert_eq!(asked[0][10..], GET_OUTPUTS.to_ne_bytes());
     }
 }
