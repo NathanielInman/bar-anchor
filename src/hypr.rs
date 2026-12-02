@@ -78,7 +78,7 @@ impl Monitor {
     /// Size in layout (logical) pixels.
     pub fn logical(&self) -> (f64, f64) {
         let s = if self.scale > 0.0 { self.scale } else { 1.0 };
-        let (w, h) = (self.width / s, self.height / s);
+        let (w, h) = unscaled(self.width, self.height, s);
         if self.transform % 2 == 1 {
             (h, w)
         } else {
@@ -89,6 +89,33 @@ impl Monitor {
     fn contains(&self, x: f64, y: f64) -> bool {
         let (w, h) = self.logical();
         x >= self.x && x < self.x + w && y >= self.y && y < self.y + h
+    }
+}
+
+/// A mode's size in layout pixels. Hyprland only takes scales in 120ths that
+/// leave whole pixels, but up to 0.56 it printed them with two decimals:
+/// 1.33 for 160/120. The scale it meant is the 120th nearby that comes out
+/// whole.
+fn unscaled(w: f64, h: f64, scale: f64) -> (f64, f64) {
+    let off = |s: f64| {
+        let (w, h) = (w / s, h / s);
+        (w - w.round()).abs().max((h - h.round()).abs())
+    };
+    let near = |s: f64| off(s) < 0.02;
+    let meant = if near(scale) {
+        Some(scale)
+    } else {
+        // Two candidates at most, since the rounding is under 0.6 of a step.
+        let k = (scale * 120.0).round();
+        [k - 1.0, k, k + 1.0]
+            .into_iter()
+            .map(|k| k / 120.0)
+            .filter(|s| *s > 0.0 && (s - scale).abs() < 0.0051 && near(*s))
+            .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+    };
+    match meant {
+        Some(s) => ((w / s).round(), (h / s).round()),
+        None => (w / scale, h / scale),
     }
 }
 
@@ -146,7 +173,10 @@ pub fn compute_anchor(
     let monitors: Vec<Monitor> = serde_json::from_str(monitors_json)?;
     let cursor: Option<CursorPos> = serde_json::from_str(cursor_json).ok();
     let mon = match &cursor {
-        Some(c) => monitors.iter().find(|m| m.contains(c.x, c.y)),
+        Some(c) => {
+            let at = || monitors.iter().filter(|m| m.contains(c.x, c.y));
+            at().find(|m| m.focused).or_else(|| at().next())
+        }
         None => None,
     }
     .or_else(|| monitors.iter().find(|m| m.focused))
