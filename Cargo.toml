@@ -18,6 +18,9 @@ anyhow = "1"
 # The GTK4 layer-shell half of a drawer (`outside`). Linux only.
 gtk = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel"]
 
+[target.'cfg(unix)'.dependencies]
+socket2 = "0.6"
+
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
 gtk4-layer-shell = { version = "0.8", optional = true }

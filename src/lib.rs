@@ -22,6 +22,8 @@
 #[cfg(unix)]
 pub mod drawers;
 pub mod hypr;
+#[cfg(unix)]
+mod ipc;
 pub mod niri;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod outside;
@@ -29,6 +31,8 @@ mod place;
 #[cfg(unix)]
 pub mod press;
 pub mod sway;
+#[cfg(test)]
+mod testing;
 
 pub use place::{Rect, SIDE_MARGIN, place};
 use serde::{Deserialize, Serialize};

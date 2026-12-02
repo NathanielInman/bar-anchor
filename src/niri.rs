@@ -10,10 +10,8 @@ use crate::{Anchor, BarHint, Edge};
 use anyhow::{Result, anyhow};
 use serde::Deserialize;
 #[cfg(unix)]
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::time::Duration;
 
 pub fn socket() -> Option<PathBuf> {
     let p = PathBuf::from(std::env::var_os("NIRI_SOCKET")?);
@@ -30,11 +28,15 @@ pub fn query(_request: &str) -> Result<String> {
 #[cfg(unix)]
 pub fn query(request: &str) -> Result<String> {
     let path = socket().ok_or_else(|| anyhow!("not running under niri"))?;
-    let mut s = std::os::unix::net::UnixStream::connect(path)?;
-    s.set_read_timeout(Some(Duration::from_millis(800)))?;
+    query_at(&path, request)
+}
+
+#[cfg(unix)]
+fn query_at(path: &std::path::Path, request: &str) -> Result<String> {
+    let mut s = crate::ipc::Timed::connect(path, crate::ipc::TIMEOUT)?;
     s.write_all(format!("{}\n", serde_json::to_string(request)?).as_bytes())?;
     let mut line = String::new();
-    BufReader::new(s).read_line(&mut line)?;
+    BufReader::new(s.take(crate::ipc::MAX_REPLY)).read_line(&mut line)?;
     Ok(line)
 }
 

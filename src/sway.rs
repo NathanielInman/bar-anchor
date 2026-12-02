@@ -13,8 +13,6 @@ use serde::Deserialize;
 #[cfg(unix)]
 use std::io::{Read, Write};
 use std::path::PathBuf;
-#[cfg(unix)]
-use std::time::Duration;
 
 /// `GET_WORKSPACES` in sway-ipc(7).
 pub const GET_WORKSPACES: u32 = 1;
@@ -38,8 +36,12 @@ pub fn query(_kind: u32) -> Result<String> {
 #[cfg(unix)]
 pub fn query(kind: u32) -> Result<String> {
     let path = socket().ok_or_else(|| anyhow!("not running under sway"))?;
-    let mut s = std::os::unix::net::UnixStream::connect(path)?;
-    s.set_read_timeout(Some(Duration::from_millis(800)))?;
+    query_at(&path, kind)
+}
+
+#[cfg(unix)]
+fn query_at(path: &std::path::Path, kind: u32) -> Result<String> {
+    let mut s = crate::ipc::Timed::connect(path, crate::ipc::TIMEOUT)?;
     let mut msg = Vec::with_capacity(14);
     msg.extend_from_slice(MAGIC);
     msg.extend_from_slice(&0u32.to_ne_bytes());
@@ -50,8 +52,11 @@ pub fn query(kind: u32) -> Result<String> {
     if &head[..6] != MAGIC {
         return Err(anyhow!("sway sent a reply without the i3-ipc header"));
     }
-    let len = u32::from_ne_bytes([head[6], head[7], head[8], head[9]]) as usize;
-    let mut body = vec![0u8; len];
+    let len = u32::from_ne_bytes([head[6], head[7], head[8], head[9]]);
+    if len as u64 > crate::ipc::MAX_REPLY {
+        return Err(anyhow!("sway sent a reply of {len} bytes"));
+    }
+    let mut body = vec![0u8; len as usize];
     s.read_exact(&mut body)?;
     Ok(String::from_utf8(body)?)
 }
