@@ -20,7 +20,7 @@ its own copy; by November 2026 there were four versions of it.
 
 ```toml
 [dependencies]
-bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.2.0" }
+bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.3.0" }
 ```
 
 ```rust
@@ -50,6 +50,31 @@ bar_anchor::drawers::opened("tannoy");
 
 The message is one line, `hide\n`, so an app in another language can take
 part in a few lines (Signal Box does, in Go).
+
+## A click outside closes it, and still lands
+
+With the `gtk` feature, `outside` closes the drawer on a press anywhere
+outside its panel, on any monitor, without taking that press: click Chrome's
+address bar with a drawer open and the drawer closes, the address bar has the
+click, and the next key you type goes there.
+
+```rust
+// bar-anchor = { ..., features = ["gtk"] }; don't set a keyboard mode yourself.
+let outside = bar_anchor::outside::Outside::new(&window, "tannoy"); // the layer namespace
+outside.connect(move || drawer.hide());
+outside.placed(rect);             // each time the panel is placed
+outside.opened();                 // first in show()
+outside.closing();                // first in hide()
+if !outside.swallow_toggle() {}   // before show() on a toggle: see below
+```
+
+The window takes pointer input on its panel only. `press` learns of other
+presses from Hyprland: while a drawer is open the mouse buttons are bound to
+a non-consuming event, and the binds go when it closes. A press on the bar
+icon closes the drawer and then runs the bar's command, which would open it
+again; `swallow_toggle` says when a toggle is that same press. Needs
+Hyprland's Lua config (0.55 or newer). Elsewhere the window keeps the whole
+monitor, the drawer's own handler closes it, and that click is spent.
 
 The `Anchor` JSON is the wire format Switchyard started with, so a panel
 process can take it on its command line from the bar's process.

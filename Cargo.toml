@@ -1,7 +1,7 @@
 [package]
 name = "bar-anchor"
 description = "Open a panel from the bar icon that was clicked: compositor anchoring and placement"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -13,3 +13,12 @@ publish = false
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 anyhow = "1"
+
+[features]
+# The GTK4 layer-shell half of a drawer (`outside`). Linux only.
+gtk = ["dep:gtk", "dep:gtk4-layer-shell", "dep:async-channel"]
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.11", features = ["v4_12"], optional = true }
+gtk4-layer-shell = { version = "0.8", optional = true }
+async-channel = { version = "2", optional = true }

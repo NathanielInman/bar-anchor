@@ -90,6 +90,13 @@ pub struct Layer {
     pub namespace: String,
 }
 
+impl Layer {
+    /// Whether a point in layout coordinates is on the surface.
+    pub fn contains(&self, x: f64, y: f64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 struct MonitorLayers {
     levels: BTreeMap<String, Vec<Layer>>,
@@ -99,6 +106,21 @@ struct MonitorLayers {
 struct CursorPos {
     x: f64,
     y: f64,
+}
+
+/// Every layer surface, with the level it is on ("0" background to "3"
+/// overlay).
+pub fn layers() -> Result<Vec<(String, Layer)>> {
+    parse_layers(&query("j/layers")?)
+}
+
+pub(crate) fn parse_layers(json: &str) -> Result<Vec<(String, Layer)>> {
+    let all: BTreeMap<String, MonitorLayers> = serde_json::from_str(json)?;
+    Ok(all
+        .into_values()
+        .flat_map(|m| m.levels)
+        .flat_map(|(level, ls)| ls.into_iter().map(move |l| (level.clone(), l)))
+        .collect())
 }
 
 /// Works out the anchor from raw IPC replies. Split out so it can be tested
