@@ -10,10 +10,13 @@
 //! sway and niri have no such event, so [`watch`] returns `None` there and
 //! the drawer keeps its monitor-wide surface.
 
-use crate::hypr;
+use crate::{hypr, ipc};
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// One press, in Hyprland's layout coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -22,76 +25,202 @@ pub struct Press {
     pub y: f64,
 }
 
+/// What [`watch_events`] reports.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Event {
+    Press(Press),
+    /// No more presses will be reported: the event socket closed, or the
+    /// binds could not be made again after a reload.
+    Lost,
+}
+
 /// Watching for presses. Dropping it removes the binds.
 #[derive(Debug)]
 pub struct Presses {
-    name: String,
-    id: String,
+    binds: Arc<Binds>,
     events: UnixStream,
-    closed: bool,
 }
 
 impl Presses {
     /// Removes the binds and waits until Hyprland has, at most 800 ms. For a
     /// process about to exit: dropping does it on a thread, which the exit
     /// would stop, leaving the binds in Hyprland.
-    pub fn close(mut self) {
-        self.closed = true;
-        let _ = self.events.shutdown(std::net::Shutdown::Both);
-        let _ = hypr::query(&format!("eval {}", unbind_code(&self.name, &self.id)));
+    pub fn close(self) {
+        drop(self);
+        settle(ipc::TIMEOUT);
+    }
+
+    /// Whether the reports have stopped on their own.
+    #[cfg_attr(not(feature = "gtk"), allow(dead_code))]
+    pub(crate) fn lost(&self) -> bool {
+        self.binds.lost.load(Ordering::SeqCst)
     }
 }
 
 impl Drop for Presses {
     fn drop(&mut self) {
-        if self.closed {
-            return;
-        }
+        self.binds.closed.store(true, Ordering::SeqCst);
         let _ = self.events.shutdown(std::net::Shutdown::Both);
-        let code = unbind_code(&self.name, &self.id);
+        let (binds, busy) = (self.binds.clone(), Busy::new());
         // The compositor may be busy; closing must not wait for it.
         std::thread::spawn(move || {
-            let _ = hypr::query(&format!("eval {code}"));
+            binds.remove();
+            drop(busy);
         });
     }
+}
+
+/// Bind work this process has under way, so an exit can wait for it.
+static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Counts as work under way until dropped.
+pub(crate) struct Busy(());
+
+impl Busy {
+    pub(crate) fn new() -> Busy {
+        *locked(&BUSY.0) += 1;
+        Busy(())
+    }
+}
+
+impl Drop for Busy {
+    fn drop(&mut self) {
+        *locked(&BUSY.0) -= 1;
+        BUSY.1.notify_all();
+    }
+}
+
+/// Waits until no bind work is under way; `false` when `limit` came first.
+pub(crate) fn settle(limit: Duration) -> bool {
+    let (_n, r) = BUSY
+        .1
+        .wait_timeout_while(locked(&BUSY.0), limit, |n| *n > 0)
+        .unwrap_or_else(PoisonError::into_inner);
+    !r.timed_out()
+}
+
+/// One opening's binds in Hyprland.
+#[derive(Debug)]
+struct Binds {
+    socket: PathBuf,
+    name: String,
+    id: String,
+    /// The drawer is done with them: they are not to be made again.
+    closed: AtomicBool,
+    lost: AtomicBool,
+}
+
+impl Binds {
+    /// Makes them, replacing any of this name.
+    fn make(&self) -> Option<()> {
+        let _one = one_at_a_time();
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+        // Hyprland before `submap_universal` may refuse it.
+        for submaps in [true, false] {
+            let code = bind_code(&self.name, &self.id, submaps);
+            match hypr::query_at(&self.socket, &format!("eval {code}")) {
+                Ok(r) if r.trim() == "ok" => return Some(()),
+                // Hyprland before the Lua config (0.55) has no eval.
+                Ok(_) => {}
+                // It may still get to it.
+                Err(_) => break,
+            }
+        }
+        self.unbind();
+        None
+    }
+
+    fn remove(&self) {
+        let _one = one_at_a_time();
+        self.unbind();
+    }
+
+    fn unbind(&self) {
+        let code = unbind_code(&self.name, &self.id);
+        let _ = hypr::query_at(&self.socket, &format!("eval {code}"));
+    }
+}
+
+/// Held around each change to the binds, so a late rebind can neither undo
+/// an unbind nor replace the binds of a newer opening.
+fn one_at_a_time() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    locked(&ONE)
 }
 
 /// Starts reporting every mouse press to `on_press`, on a background thread,
 /// until the returned [`Presses`] is dropped. `name` is the drawer's
 /// layer-shell namespace. `None` when the compositor can't report presses.
 pub fn watch(name: &str, on_press: impl Fn(Press) + Send + 'static) -> Option<Presses> {
+    watch_events(name, move |e| {
+        if let Event::Press(p) = e {
+            on_press(p);
+        }
+    })
+}
+
+pub(crate) fn watch_events(
+    name: &str,
+    on_event: impl Fn(Event) + Send + 'static,
+) -> Option<Presses> {
+    if crate::compositor() != Some(crate::HYPRLAND) {
+        return None;
+    }
     let name = scoped(name, crate::runtime_override().as_deref());
-    let path = hypr::socket()?.with_file_name(".socket2.sock");
-    let events = UnixStream::connect(path).ok()?;
+    watch_at(&hypr::socket()?, name, on_event)
+}
+
+fn watch_at(
+    socket: &Path,
+    name: String,
+    on_event: impl Fn(Event) + Send + 'static,
+) -> Option<Presses> {
+    let events = ipc::Timed::connect(&socket.with_file_name(".socket2.sock"), ipc::TIMEOUT)
+        .and_then(ipc::Timed::into_stream)
+        .ok()?;
     let reader = events.try_clone().ok()?;
     // A drawer that closes and opens again can have its old binds removed
     // after its new ones are made; the id keeps that from taking both.
     static COUNT: AtomicU64 = AtomicU64::new(0);
-    let id = format!(
-        "{}-{}",
-        std::process::id(),
-        COUNT.fetch_add(1, Ordering::Relaxed)
-    );
-    bind(&name, &id)?;
-    let (n, i) = (name.clone(), id.clone());
+    let binds = Arc::new(Binds {
+        socket: socket.to_owned(),
+        name,
+        id: format!(
+            "{}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ),
+        closed: AtomicBool::new(false),
+        lost: AtomicBool::new(false),
+    });
+    binds.make()?;
+    let b = binds.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(reader).split(b'\n') {
             let Ok(line) = line else { break };
+            if b.closed.load(Ordering::SeqCst) {
+                break;
+            }
             let line = String::from_utf8_lossy(&line);
-            if let Some(p) = parse(&line, &n) {
-                on_press(p);
-            } else if line.starts_with("configreloaded>>") {
+            if let Some(p) = parse(&line, &b.name) {
+                on_event(Event::Press(p));
+            } else if line.starts_with("configreloaded>>") && b.make().is_none() {
                 // A reload drops every bind made at run time.
-                bind(&n, &i);
+                break;
             }
         }
+        if !b.closed.load(Ordering::SeqCst) {
+            b.lost.store(true, Ordering::SeqCst);
+            on_event(Event::Lost);
+        }
     });
-    Some(Presses {
-        name,
-        id,
-        events,
-        closed: false,
-    })
+    Some(Presses { binds, events })
 }
 
 /// The name binds and press events go by: the drawer's, safe to put in Lua,
@@ -132,22 +261,23 @@ fn clear_code(t: &str) -> String {
 
 /// Binds the mouse buttons, replacing any a crashed drawer left behind. The
 /// bind reads the cursor itself, so a drawer that is slow to look still
-/// learns where the press was.
-fn bind(name: &str, id: &str) -> Option<()> {
+/// learns where the press was. With `submaps` it also works while a submap is
+/// active.
+fn bind_code(name: &str, id: &str, submaps: bool) -> String {
     let t = table(name);
-    let code = format!(
+    let submaps = if submaps {
+        "submap_universal=true, "
+    } else {
+        ""
+    };
+    format!(
         "if {t} then {} end {t}={{id=\"{id}\"}} for _,k in ipairs({{272,273,274}}) do \
          table.insert({t}, hl.bind(\"mouse:\"..k, function() \
          local c=hl.get_cursor_pos() \
          if c then hl.dispatch(hl.dsp.event(\"bar-anchor-press {name} \"..c.x..\" \"..c.y)) end end, \
-         {{non_consuming=true, ignore_mods=true, transparent=true, description=\"bar-anchor: a press outside closes {name}\"}})) end",
+         {{non_consuming=true, ignore_mods=true, transparent=true, {submaps}description=\"bar-anchor: a press outside closes {name}\"}})) end",
         clear_code(&t)
-    );
-    match hypr::query(&format!("eval {code}")) {
-        Ok(r) if r.trim() == "ok" => Some(()),
-        // Hyprland before the Lua config (0.55) has no eval.
-        _ => None,
-    }
+    )
 }
 
 /// A press out of one line of the event socket.
@@ -167,6 +297,10 @@ fn parse(line: &str, name: &str) -> Option<Press> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::Scratch;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::mpsc;
 
     #[test]
     fn reads_its_own_presses() {
@@ -203,5 +337,269 @@ mod tests {
         assert!(code.contains("__bar_anchor_tannoy"));
         assert!(code.contains("12-3"));
         assert!(!code.contains("hl.unbind"));
+    }
+
+    /// Both run inside the user's Hyprland, so any change is on purpose.
+    #[test]
+    fn the_lua_it_sends() {
+        assert_eq!(
+            unbind_code("tannoy", "12-3"),
+            "if _G[\"__bar_anchor_tannoy\"] and _G[\"__bar_anchor_tannoy\"].id==\"12-3\" then \
+             for _,b in ipairs(_G[\"__bar_anchor_tannoy\"]) do pcall(function() b:remove() end) end \
+             _G[\"__bar_anchor_tannoy\"]=nil end"
+        );
+        let code = |submaps| bind_code("tannoy", "12-3", submaps);
+        assert_eq!(
+            code(true),
+            "if _G[\"__bar_anchor_tannoy\"] then \
+             for _,b in ipairs(_G[\"__bar_anchor_tannoy\"]) do pcall(function() b:remove() end) end \
+             _G[\"__bar_anchor_tannoy\"]=nil end \
+             _G[\"__bar_anchor_tannoy\"]={id=\"12-3\"} for _,k in ipairs({272,273,274}) do \
+             table.insert(_G[\"__bar_anchor_tannoy\"], hl.bind(\"mouse:\"..k, function() \
+             local c=hl.get_cursor_pos() \
+             if c then hl.dispatch(hl.dsp.event(\"bar-anchor-press tannoy \"..c.x..\" \"..c.y)) end end, \
+             {non_consuming=true, ignore_mods=true, transparent=true, submap_universal=true, \
+             description=\"bar-anchor: a press outside closes tannoy\"})) end"
+        );
+        assert_eq!(
+            code(false),
+            code(true).replace("submap_universal=true, ", "")
+        );
+    }
+
+    /// A Hyprland that answers `eval` with `reply`, after `delay`.
+    struct Fake {
+        dir: Scratch,
+        log: Arc<Mutex<Vec<String>>>,
+        events: mpsc::Receiver<UnixStream>,
+        /// The binds' lock and the count of work are the whole process's, so
+        /// a slow fake would hold up another test.
+        _alone: MutexGuard<'static, ()>,
+    }
+
+    fn alone() -> MutexGuard<'static, ()> {
+        static ALONE: Mutex<()> = Mutex::new(());
+        locked(&ALONE)
+    }
+
+    impl Fake {
+        fn new(
+            delay: Duration,
+            reply: impl Fn(usize, &str) -> &'static str + Send + 'static,
+        ) -> Fake {
+            let _alone = alone();
+            let dir = Scratch::new("hypr");
+            let log = Arc::new(Mutex::new(vec![]));
+            let cmds = UnixListener::bind(dir.join(".socket.sock")).unwrap();
+            let events = UnixListener::bind(dir.join(".socket2.sock")).unwrap();
+            let l = log.clone();
+            std::thread::spawn(move || {
+                for (n, s) in cmds.incoming().enumerate() {
+                    let mut s = s.unwrap();
+                    let mut buf = [0; 4096];
+                    let n_read = s.read(&mut buf).unwrap_or(0);
+                    if n_read == 0 {
+                        continue;
+                    }
+                    let cmd = String::from_utf8_lossy(&buf[..n_read]).into_owned();
+                    std::thread::sleep(delay);
+                    let r = reply(n, &cmd);
+                    locked(&l).push(cmd);
+                    let _ = s.write_all(r.as_bytes());
+                }
+            });
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                for s in events.incoming() {
+                    if tx.send(s.unwrap()).is_err() {
+                        break;
+                    }
+                }
+            });
+            Fake {
+                dir,
+                log,
+                events: rx,
+                _alone,
+            }
+        }
+
+        fn ok() -> Fake {
+            Fake::new(Duration::ZERO, |_, _| "ok")
+        }
+
+        fn watch(&self) -> (Option<Presses>, mpsc::Receiver<Event>) {
+            let (tx, rx) = mpsc::channel();
+            let p = watch_at(&self.dir.join(".socket.sock"), "drawer".into(), move |e| {
+                let _ = tx.send(e);
+            });
+            (p, rx)
+        }
+
+        fn events(&self) -> UnixStream {
+            self.events.recv_timeout(WAIT).unwrap()
+        }
+
+        /// `bind <id>` and `unbind <id>`, in the order they came.
+        fn log(&self) -> Vec<String> {
+            let id = |c: &str, key: &str| {
+                let rest = &c[c.find(key).unwrap() + key.len()..];
+                rest[..rest.find('"').unwrap()].to_owned()
+            };
+            locked(&self.log)
+                .iter()
+                .map(|c| match c.contains("hl.bind") {
+                    true => format!("bind {}", id(c, "{id=\"")),
+                    false => format!("unbind {}", id(c, ".id==\"")),
+                })
+                .collect()
+        }
+
+        fn until(&self, what: impl Fn(&[String]) -> bool) -> Vec<String> {
+            let end = std::time::Instant::now() + WAIT;
+            loop {
+                let l = self.log();
+                if what(&l) || std::time::Instant::now() > end {
+                    assert!(what(&l), "{l:?}");
+                    return l;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+    }
+
+    const WAIT: Duration = Duration::from_secs(5);
+
+    #[test]
+    fn reports_presses_until_dropped() {
+        let f = Fake::ok();
+        let (p, rx) = f.watch();
+        let p = p.unwrap();
+        let mut ev = f.events();
+        ev.write_all(b"workspace>>2\ncustom>>bar-anchor-press drawer 3 4.5\n")
+            .unwrap();
+        assert_eq!(
+            rx.recv_timeout(WAIT),
+            Ok(Event::Press(Press { x: 3.0, y: 4.5 }))
+        );
+        assert!(!p.lost());
+        drop(p);
+        let l = f.until(|l| l.len() == 2);
+        assert_eq!(l[1], format!("un{}", l[0]));
+        // Its own closing is not a loss.
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+    }
+
+    #[test]
+    fn close_waits_for_a_slow_unbind() {
+        let f = Fake::new(Duration::from_millis(60), |_, _| "ok");
+        let (p, _rx) = f.watch();
+        p.unwrap().close();
+        assert_eq!(f.log().len(), 2);
+    }
+
+    #[test]
+    fn settling_covers_a_drop_already_under_way() {
+        let f = Fake::new(Duration::from_millis(60), |_, _| "ok");
+        let (p, _rx) = f.watch();
+        drop(p);
+        settle(WAIT);
+        assert_eq!(f.log().len(), 2);
+    }
+
+    #[test]
+    fn settling_gives_up() {
+        let _alone = alone();
+        let _busy = Busy::new();
+        let start = std::time::Instant::now();
+        assert!(!settle(Duration::from_millis(50)));
+        assert!(start.elapsed() < WAIT);
+    }
+
+    #[test]
+    fn a_reload_binds_again() {
+        let f = Fake::ok();
+        let (_p, _rx) = f.watch();
+        f.events().write_all(b"configreloaded>>\n").unwrap();
+        let l = f.until(|l| l.len() == 2);
+        assert!(l[0] == l[1] && l[0].starts_with("bind "), "{l:?}");
+    }
+
+    #[test]
+    fn a_reload_that_refuses_the_binds_is_a_loss() {
+        let f = Fake::new(Duration::ZERO, |_, c| {
+            static BINDS: AtomicU64 = AtomicU64::new(0);
+            let again = c.contains("hl.bind") && BINDS.fetch_add(1, Ordering::SeqCst) > 0;
+            if again { "error" } else { "ok" }
+        });
+        let (p, rx) = f.watch();
+        f.events().write_all(b"configreloaded>>\n").unwrap();
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Event::Lost));
+        assert!(p.unwrap().lost());
+        assert!(f.log().last().unwrap().starts_with("unbind"));
+    }
+
+    #[test]
+    fn the_event_socket_closing_is_a_loss() {
+        let f = Fake::ok();
+        let (p, rx) = f.watch();
+        drop(f.events());
+        assert_eq!(rx.recv_timeout(WAIT), Ok(Event::Lost));
+        assert!(p.unwrap().lost());
+    }
+
+    #[test]
+    fn a_compositor_without_eval_reports_nothing() {
+        let f = Fake::new(Duration::ZERO, |_, _| "unknown request");
+        assert!(f.watch().0.is_none());
+        // Whatever part of it ran is taken back.
+        assert!(f.log().last().unwrap().starts_with("unbind"));
+    }
+
+    #[test]
+    fn a_compositor_without_submap_universal_still_reports() {
+        let f = Fake::new(Duration::ZERO, |_, c| {
+            if c.contains("submap_universal") {
+                "error: unknown option"
+            } else {
+                "ok"
+            }
+        });
+        assert!(f.watch().0.is_some());
+    }
+
+    #[test]
+    fn a_bind_that_took_too_long_is_taken_back() {
+        let f = Fake::new(ipc::TIMEOUT + Duration::from_millis(100), |_, _| "ok");
+        assert!(f.watch().0.is_none());
+        let l = f.until(|l| l.len() == 2);
+        assert_eq!(l[1], format!("un{}", l[0]));
+    }
+
+    #[test]
+    fn a_reload_read_after_closing_does_not_bind() {
+        let f = Fake::ok();
+        let (hold, held) = mpsc::channel::<()>();
+        let (seen, saw) = mpsc::channel();
+        let held = Mutex::new(held);
+        let p = watch_at(&f.dir.join(".socket.sock"), "drawer".into(), move |_| {
+            let _ = seen.send(());
+            let _ = locked(&held).recv();
+        })
+        .unwrap();
+        // The reload is buffered while the press is being handled.
+        f.events()
+            .write_all(b"custom>>bar-anchor-press drawer 1 1\nconfigreloaded>>\n")
+            .unwrap();
+        saw.recv_timeout(WAIT).unwrap();
+        drop(p);
+        f.until(|l| l.len() == 2);
+        // It opens again meanwhile.
+        let (_p2, _rx) = f.watch();
+        drop(hold);
+        std::thread::sleep(Duration::from_millis(100));
+        let l = f.log();
+        assert_eq!(l.len(), 3, "{l:?}");
+        assert_ne!(l[0], l[2]);
     }
 }

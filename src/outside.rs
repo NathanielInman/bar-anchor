@@ -11,13 +11,17 @@
 //! - closing gives up the keyboard and the pointer at once, before the close
 //!   animation, so the clicked window has both right away.
 //!
-//! Where the compositor can't report presses (sway, niri) the window keeps
-//! the monitor and the drawer's own outside-click handler closes it: that
-//! click is spent, but the keyboard is on demand, so a click on another
-//! monitor takes it.
+//! Where the compositor can't report presses (sway, niri), or stops, the
+//! window keeps the monitor and the drawer's own outside-click handler closes
+//! it: that click is spent, but the keyboard is on demand, so a click on
+//! another monitor takes it.
+//!
+//! With a touch screen attached the window keeps the monitor too, since
+//! Hyprland reports no taps. A click outside on that monitor closes the
+//! drawer and is spent; one on another monitor still lands.
 
-use crate::press::{Press, Presses, watch};
-use crate::{Rect, hypr};
+use crate::press::{Busy, Event, Press, Presses, settle, watch_events};
+use crate::{Rect, drawers, hypr, ipc};
 use gtk::prelude::*;
 use gtk::{cairo, glib};
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
@@ -34,6 +38,8 @@ enum Msg {
     /// A press, and the layer surfaces at that moment (`None` when Hyprland
     /// did not say).
     Press(Press, Option<Vec<(String, hypr::Layer)>>),
+    /// Presses are no longer reported.
+    Lost,
 }
 
 pub struct Outside {
@@ -45,6 +51,10 @@ pub struct Outside {
     /// Counts openings, so a late message from an earlier one is ignored.
     opening: Cell<u64>,
     presses: RefCell<Option<Presses>>,
+    /// This opening's messages. Closing it makes the threads that send them
+    /// drop what they hold, binds included.
+    feed: RefCell<Option<async_channel::Receiver<Msg>>>,
+    bar: RefCell<String>,
     bar_press: Cell<Option<Instant>>,
 }
 
@@ -60,6 +70,8 @@ impl Outside {
             open: Cell::new(false),
             opening: Cell::new(0),
             presses: RefCell::new(None),
+            feed: RefCell::new(None),
+            bar: RefCell::new("waybar".to_owned()),
             bar_press: Cell::new(None),
         });
         let w = Rc::downgrade(&o);
@@ -74,6 +86,13 @@ impl Outside {
     /// What a press outside the panel does: close the drawer.
     pub fn connect(&self, f: impl Fn() + 'static) {
         *self.on_outside.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// The bar's layer-shell namespace, when it is not `waybar`. A press on
+    /// the bar closes the drawer and may be the first half of a toggle; see
+    /// [`swallow_toggle`](Self::swallow_toggle).
+    pub fn set_bar(&self, namespace: &str) {
+        *self.bar.borrow_mut() = namespace.to_owned();
     }
 
     /// The panel moved or changed size, in window coordinates. Call it each
@@ -91,7 +110,7 @@ impl Outside {
         self.bar_press.set(None);
         let opening = self.opening.get() + 1;
         self.opening.set(opening);
-        self.window.set_keyboard_mode(if hypr::socket().is_some() {
+        self.window.set_keyboard_mode(if crate::expects_hyprland() {
             KeyboardMode::Exclusive
         } else {
             KeyboardMode::OnDemand
@@ -99,15 +118,21 @@ impl Outside {
         self.apply_region();
 
         let (tx, rx) = async_channel::unbounded::<Msg>();
-        let name = self.name.clone();
+        *self.feed.borrow_mut() = Some(rx.clone());
+        let (name, busy) = (self.name.clone(), Busy::new());
         std::thread::spawn(move || {
-            let on_press = {
+            let on_event = {
                 let tx = tx.clone();
-                move |p| {
-                    let _ = tx.send_blocking(Msg::Press(p, hypr::layers().ok()));
+                move |e| {
+                    let _ = tx.send_blocking(match e {
+                        Event::Press(p) => Msg::Press(p, hypr::layers().ok()),
+                        Event::Lost => Msg::Lost,
+                    });
                 }
             };
-            let _ = tx.send_blocking(Msg::Watching(watch(&name, on_press)));
+            // Once the feed is closed this drops the binds instead.
+            let _ = tx.send_blocking(Msg::Watching(watch_events(&name, on_event)));
+            drop(busy);
         });
         let me = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -129,28 +154,48 @@ impl Outside {
         if !self.open.replace(false) {
             return;
         }
-        self.presses.borrow_mut().take();
+        self.stop();
         self.window.set_keyboard_mode(KeyboardMode::None);
         self.apply_region();
     }
 
-    /// Call it before the process exits: removes the binds and waits for that
-    /// (at most 800 ms), which [`closing`](Self::closing) leaves to a thread.
+    /// Call it before the process exits, whether the drawer is open, closing
+    /// or closed: removes the binds and waits for that, which
+    /// [`closing`](Self::closing) leaves to a thread. Waits at most 800 ms; a
+    /// compositor that hangs for longer may keep the binds until a drawer of
+    /// this name opens again.
     pub fn shutdown(&self) {
         self.open.set(false);
-        if let Some(p) = self.presses.borrow_mut().take() {
-            p.close();
+        self.stop();
+        settle(ipc::TIMEOUT);
+    }
+
+    /// Ends this opening's reports and starts removing its binds.
+    fn stop(&self) {
+        if let Some(rx) = self.feed.borrow_mut().take() {
+            rx.close();
+            while rx.try_recv().is_ok() {}
         }
+        self.presses.borrow_mut().take();
+    }
+
+    /// Presses aren't reported (any more): the window has to see outside
+    /// clicks itself, and must let a click elsewhere take the keyboard.
+    fn fall_back(&self) {
+        self.presses.borrow_mut().take();
+        self.window.set_keyboard_mode(KeyboardMode::OnDemand);
+        self.apply_region();
     }
 
     /// Whether a toggle is the second half of a click on the bar that has
     /// already closed the drawer. Call it before opening on a toggle, and
     /// stay closed when it says so: the press closed the drawer, and the bar
-    /// then runs its command for the same press.
+    /// then runs its command for the same press. A press that opened another
+    /// drawer was not for this one.
     pub fn swallow_toggle(&self) -> bool {
         self.bar_press
             .take()
-            .is_some_and(|t| t.elapsed() < SAME_CLICK)
+            .is_some_and(|t| t.elapsed() < SAME_CLICK && !drawers::told_since(t))
     }
 
     /// The opening a message belongs to, unless it has been closed since.
@@ -161,27 +206,30 @@ impl Outside {
 
     fn handle(self: &Rc<Self>, msg: Msg) {
         match msg {
-            Msg::Watching(p) => {
-                *self.presses.borrow_mut() = p;
-                self.apply_region();
-            }
+            Msg::Watching(p) => match p.filter(|p| !p.lost()) {
+                Some(p) => {
+                    *self.presses.borrow_mut() = Some(p);
+                    self.apply_region();
+                }
+                None => self.fall_back(),
+            },
+            Msg::Lost => self.fall_back(),
             // Without the layers a press on the panel looks like one outside.
             Msg::Press(_, None) => {}
             Msg::Press(p, Some(layers)) => {
-                let own = layers.iter().find(|(_, l)| l.namespace == self.name);
-                if let Some((_, l)) = own
-                    && (self.rect.get().contains(p.x - l.x, p.y - l.y)
-                        || on_popup(self.window.upcast_ref(), p.x - l.x, p.y - l.y))
-                {
-                    return;
+                let bar = self.bar.borrow().clone();
+                let seen = Seen {
+                    layers: &layers,
+                    name: &self.name,
+                    pid: std::process::id().into(),
+                    panel: self.rect.get(),
+                    bar: &bar,
+                    keeps_monitor: self.window.surface().is_some_and(|s| has_touch(&s)),
+                };
+                match seen.verdict(p, |x, y| on_popup(self.window.upcast_ref(), x, y)) {
+                    Verdict::Inside => return,
+                    Verdict::Outside { bar } => self.bar_press.set(bar.then(Instant::now)),
                 }
-                // A bar, not wallpaper: levels 2 (top) and 3 (overlay).
-                let on_bar = layers.iter().any(|(level, l)| {
-                    l.namespace != self.name
-                        && (level == "2" || level == "3")
-                        && l.contains(p.x, p.y)
-                });
-                self.bar_press.set(on_bar.then(Instant::now));
                 if let Some(f) = self.on_outside.borrow().as_ref() {
                     f();
                 }
@@ -219,6 +267,76 @@ impl Outside {
     }
 }
 
+/// Where a press was, as far as the drawer cares.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Verdict {
+    /// On the panel or one of its menus.
+    Inside,
+    Outside {
+        /// The bar got the press, so a toggle may follow.
+        bar: bool,
+    },
+}
+
+/// What was on screen at a press.
+struct Seen<'a> {
+    layers: &'a [(String, hypr::Layer)],
+    /// The drawer's namespace and process.
+    name: &'a str,
+    pid: i64,
+    /// In window coordinates.
+    panel: Rect,
+    bar: &'a str,
+    /// The window takes every press on its monitor, not just the panel's.
+    keeps_monitor: bool,
+}
+
+impl Seen<'_> {
+    fn verdict(&self, p: Press, on_popup: impl Fn(f64, f64) -> bool) -> Verdict {
+        let own = self.own();
+        if let Some(l) = own {
+            let (x, y) = (p.x - l.x, p.y - l.y);
+            if self.panel.contains(x, y) || on_popup(x, y) {
+                return Verdict::Inside;
+            }
+        }
+        let spent = self.keeps_monitor && own.is_some_and(|l| l.contains(p.x, p.y));
+        Verdict::Outside {
+            bar: !spent && self.on_bar(p),
+        }
+    }
+
+    /// The drawer's surface. A development build has the same namespace, so
+    /// the process decides; not when a sandbox gives it another id.
+    fn own(&self) -> Option<&hypr::Layer> {
+        let mine = || {
+            self.layers
+                .iter()
+                .map(|(_, l)| l)
+                .filter(|l| l.namespace == self.name)
+        };
+        mine()
+            .find(|l| l.pid == Some(self.pid))
+            .or_else(|| mine().next())
+    }
+
+    fn on_bar(&self, p: Press) -> bool {
+        let mut bars = self
+            .layers
+            .iter()
+            .filter(|(_, l)| l.namespace == self.bar)
+            .peekable();
+        if bars.peek().is_some() {
+            return bars.any(|(_, l)| l.contains(p.x, p.y));
+        }
+        // No bar by that name: anything that isn't wallpaper, which is
+        // levels 2 (top) and 3 (overlay).
+        self.layers.iter().any(|(level, l)| {
+            l.namespace != self.name && (level == "2" || level == "3") && l.contains(p.x, p.y)
+        })
+    }
+}
+
 /// A touch screen is attached. Hyprland reports mouse presses only, so there
 /// the window keeps the monitor: a tap outside closes the drawer, and is
 /// spent.
@@ -249,4 +367,104 @@ fn on_popup(w: &gtk::Widget, x: f64, y: f64) -> bool {
         child = c.next_sibling();
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(level: &str, ns: &str, pid: i64, r: [f64; 4]) -> (String, hypr::Layer) {
+        let l = hypr::Layer {
+            x: r[0],
+            y: r[1],
+            w: r[2],
+            h: r[3],
+            namespace: ns.into(),
+            pid: Some(pid),
+        };
+        (level.into(), l)
+    }
+
+    /// The drawer (process 7) on the second of two monitors, its panel at
+    /// 100,100 in the window, and a bar under each.
+    fn screen() -> Vec<(String, hypr::Layer)> {
+        vec![
+            layer("0", "wallpaper", 1, [0.0, 0.0, 2000.0, 1000.0]),
+            layer("1", "waybar", 2, [0.0, 960.0, 1000.0, 40.0]),
+            layer("1", "waybar", 2, [1000.0, 960.0, 1000.0, 40.0]),
+            layer("3", "drawer", 7, [1000.0, 0.0, 1000.0, 960.0]),
+            layer("3", "notifications", 3, [1600.0, 20.0, 300.0, 80.0]),
+        ]
+    }
+
+    fn at(layers: &[(String, hypr::Layer)], keeps_monitor: bool, x: f64, y: f64) -> Verdict {
+        let seen = Seen {
+            layers,
+            name: "drawer",
+            pid: 7,
+            panel: Rect {
+                x: 100.0,
+                y: 100.0,
+                w: 200.0,
+                h: 300.0,
+            },
+            bar: "waybar",
+            keeps_monitor,
+        };
+        // A menu that reaches past the panel.
+        seen.verdict(Press { x, y }, |x, y| {
+            x > 300.0 && x < 350.0 && y > 100.0 && y < 150.0
+        })
+    }
+
+    const OUT: Verdict = Verdict::Outside { bar: false };
+    const BAR: Verdict = Verdict::Outside { bar: true };
+
+    #[test]
+    fn tells_the_panel_from_the_rest() {
+        let s = screen();
+        assert_eq!(at(&s, false, 1200.0, 200.0), Verdict::Inside);
+        assert_eq!(at(&s, false, 1320.0, 120.0), Verdict::Inside);
+        assert_eq!(at(&s, false, 1500.0, 500.0), OUT);
+        // The same spot on the other monitor.
+        assert_eq!(at(&s, false, 200.0, 200.0), OUT);
+    }
+
+    #[test]
+    fn only_the_bar_starts_a_toggle() {
+        let s = screen();
+        assert_eq!(at(&s, false, 1500.0, 980.0), BAR);
+        assert_eq!(at(&s, false, 500.0, 980.0), BAR);
+        assert_eq!(at(&s, false, 1700.0, 50.0), OUT, "a notification");
+    }
+
+    #[test]
+    fn without_a_bar_of_that_name_any_panel_may_be_one() {
+        let mut s = screen();
+        s.retain(|(_, l)| l.namespace != "waybar");
+        assert_eq!(at(&s, false, 1700.0, 50.0), BAR);
+        assert_eq!(at(&s, false, 500.0, 500.0), OUT, "wallpaper");
+    }
+
+    #[test]
+    fn a_press_the_window_takes_never_reaches_the_bar() {
+        let mut s = screen();
+        // A bar that reserves nothing, under the window.
+        s[2].1.y = 900.0;
+        assert_eq!(at(&s, true, 1500.0, 920.0), OUT);
+        assert_eq!(at(&s, false, 1500.0, 920.0), BAR);
+        assert_eq!(at(&s, true, 500.0, 980.0), BAR, "the other monitor's");
+    }
+
+    #[test]
+    fn a_development_drawer_is_not_this_one() {
+        let mut s = screen();
+        s.insert(0, layer("3", "drawer", 8, [0.0, 0.0, 1000.0, 960.0]));
+        assert_eq!(at(&s, false, 1200.0, 200.0), Verdict::Inside);
+        assert_eq!(at(&s, false, 200.0, 200.0), OUT);
+        // A sandboxed process has another id outside.
+        s.remove(0);
+        s[3].1.pid = Some(99);
+        assert_eq!(at(&s, false, 1200.0, 200.0), Verdict::Inside);
+    }
 }
