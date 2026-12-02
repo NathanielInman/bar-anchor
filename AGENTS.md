@@ -1,10 +1,16 @@
 # bar-anchor
 
 The anchoring crate shared by the waybar apps (roundhouse, tannoy, logbook,
-timetable, tablet, waybill, layover). Each pins it by git tag.
+timetable, tablet, waybill, layover, switchyard, tender, daypress). Each pins
+it by git tag. Signal Box (`credential-broker/cmd/board_drawers.go`) speaks the
+`drawers` protocol in Go.
 
-- Before a commit: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`,
-  the same with `--features gtk` (Linux), `cargo test`.
+- Before a commit: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`
+  and `cargo test --locked`, both again with `--features gtk` (Linux), and
+  `RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --locked`. CI runs them
+  `--locked`, so a version bump commits `Cargo.lock` too.
+- Tests use fake compositors on sockets in a scratch folder. Never point one
+  at the running session.
 - A change that apps should pick up gets a tag: patch for fixes, minor when
   an app's call sites must change. Push the tag with the commit.
 - Keep the `Anchor` JSON stable: panels receive it from another process.

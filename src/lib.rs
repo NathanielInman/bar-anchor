@@ -13,7 +13,7 @@
 //! tells the others to close.
 //!
 //! [`press`] reports mouse presses anywhere on screen without taking them.
-//! With the `gtk` feature, [`outside`] builds on it: a click outside the
+//! With the `gtk` feature, `outside` builds on it: a click outside the
 //! panel closes the drawer and still lands where it was aimed.
 //!
 //! This crate started as Switchyard's anchoring code and keeps its [`Anchor`]
