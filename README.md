@@ -20,7 +20,7 @@ its own copy; by November 2026 there were four versions of it.
 
 ```toml
 [dependencies]
-bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.3.0" }
+bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.3.1" }
 ```
 
 ```rust
