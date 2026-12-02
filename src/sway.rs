@@ -143,7 +143,7 @@ pub fn compute_anchor(
         height: o.height,
         reserved,
         center,
-        physical: false,
+        ..Anchor::default()
     })
 }
 

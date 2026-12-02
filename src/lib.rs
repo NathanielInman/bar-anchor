@@ -78,6 +78,14 @@ pub struct Anchor {
     /// monitor-local logical ones (Hyprland).
     #[serde(default)]
     pub physical: bool,
+    /// How far the bar reaches past the space it reserves, for a bar that
+    /// reserves less than it covers. Left out of the JSON when 0.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub inset: f64,
+}
+
+fn is_zero(v: &f64) -> bool {
+    *v == 0.0
 }
 
 /// What the caller knows about the bar from the bar's own config. Only sway
@@ -271,5 +279,80 @@ mod tests {
             along_bar(Edge::Top, 1000.0, 800.0, &r, Some(1.0)),
             (1000.0, 12.0)
         );
+    }
+
+    /// Panels of other versions read this: names and shapes stay.
+    #[test]
+    fn writes_the_anchor_wire_format() {
+        let a = Anchor {
+            monitor: Some("DP-2".into()),
+            edge: Edge::Left,
+            x: 1.5,
+            y: 2.0,
+            width: 2560.0,
+            height: 1440.0,
+            reserved: [1.0, 2.0, 3.0, 4.0],
+            center: true,
+            physical: false,
+            inset: 0.0,
+        };
+        let json = r#"{"monitor":"DP-2","edge":"left","x":1.5,"y":2.0,"width":2560.0,"height":1440.0,"reserved":[1.0,2.0,3.0,4.0],"center":true,"physical":false}"#;
+        assert_eq!(serde_json::to_string(&a).unwrap(), json);
+        assert_eq!(serde_json::from_str::<Anchor>(json).unwrap(), a);
+        let a = Anchor { inset: 16.0, ..a };
+        let json = serde_json::to_string(&a).unwrap();
+        assert!(json.ends_with(r#","inset":16.0}"#), "{json}");
+        assert_eq!(serde_json::from_str::<Anchor>(&json).unwrap(), a);
+        for (edge, name) in [
+            (Edge::Top, "top"),
+            (Edge::Bottom, "bottom"),
+            (Edge::Left, "left"),
+            (Edge::Right, "right"),
+        ] {
+            assert_eq!(serde_json::to_value(edge).unwrap(), name);
+            assert_eq!(edge.as_str(), name);
+        }
+    }
+
+    #[test]
+    fn the_widest_side() {
+        assert_eq!(widest(&[0.0; 4]), None);
+        for (i, e) in [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom]
+            .into_iter()
+            .enumerate()
+        {
+            let mut r = [1.0; 4];
+            r[i] = 2.0;
+            assert_eq!(widest(&r), Some(e));
+        }
+    }
+
+    #[test]
+    fn a_nested_compositor_comes_first() {
+        let at = |display: Option<&str>| Some((display.map(str::to_owned), PathBuf::from("s")));
+        let names = |ours, hypr, niri, sway| {
+            order(ours, [(HYPRLAND, hypr), (NIRI, niri), (SWAY, sway)])
+                .iter()
+                .map(|c| c.name)
+                .collect::<Vec<_>>()
+        };
+        let hypr = || at(Some("wayland-1"));
+        let here = Some("wayland-1");
+        assert_eq!(names(here, hypr(), None, None), [HYPRLAND]);
+        assert_eq!(names(here, hypr(), None, at(None)), [HYPRLAND, SWAY]);
+        let path = Some("/run/user/1000/wayland-1");
+        assert_eq!(names(path, hypr(), None, at(None)), [HYPRLAND, SWAY]);
+        // Inside another one, on its display.
+        let inner = Some("wayland-2");
+        assert_eq!(names(inner, hypr(), None, at(None)), [SWAY, HYPRLAND]);
+        assert_eq!(
+            names(inner, hypr(), at(Some("wayland-2")), None),
+            [NIRI, HYPRLAND]
+        );
+        // Nothing to tell by, or nothing else to ask.
+        assert_eq!(names(None, hypr(), None, at(None)), [HYPRLAND, SWAY]);
+        assert_eq!(names(Some(""), hypr(), None, at(None)), [HYPRLAND, SWAY]);
+        assert_eq!(names(inner, hypr(), None, None), [HYPRLAND]);
+        assert!(names(here, None, None, None).is_empty());
     }
 }

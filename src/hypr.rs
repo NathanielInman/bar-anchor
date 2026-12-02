@@ -126,12 +126,22 @@ pub struct Layer {
     pub w: f64,
     pub h: f64,
     pub namespace: String,
+    /// The process the surface belongs to.
+    #[serde(default)]
+    pub pid: Option<i64>,
 }
 
 impl Layer {
     /// Whether a point in layout coordinates is on the surface.
     pub fn contains(&self, x: f64, y: f64) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    /// How far a point is from the surface; 0 on it.
+    fn distance(&self, x: f64, y: f64) -> f64 {
+        let dx = (self.x - x).max(x - (self.x + self.w)).max(0.0);
+        let dy = (self.y - y).max(y - (self.y + self.h)).max(0.0);
+        dx.hypot(dy)
     }
 }
 
@@ -162,12 +172,14 @@ pub(crate) fn parse_layers(json: &str) -> Result<Vec<(String, Layer)>> {
 }
 
 /// Works out the anchor from raw IPC replies. Split out so it can be tested
-/// against recorded output.
+/// against recorded output. `bar_namespace` is the bar's layer-shell
+/// namespace; with several such bars on the monitor, the one nearest the
+/// cursor counts.
 pub fn compute_anchor(
     cursor_json: &str,
     monitors_json: &str,
     layers_json: &str,
-    namespace: &str,
+    bar_namespace: &str,
     center: bool,
 ) -> Result<Anchor> {
     let monitors: Vec<Monitor> = serde_json::from_str(monitors_json)?;
@@ -198,34 +210,36 @@ pub fn compute_anchor(
         ml.levels
             .values()
             .flatten()
-            .find(|l| l.namespace == namespace)
+            .filter(|l| l.namespace == bar_namespace)
+            // The first of equals, so no cursor means the first bar.
+            .min_by(|a, b| {
+                let d = |l: &Layer| cursor.as_ref().map_or(0.0, |c| l.distance(c.x, c.y));
+                d(a).total_cmp(&d(b))
+            })
             .cloned()
     });
+    let mut inset = 0.0;
     let edge = match bar {
         Some(b) => {
             let (bx, by) = (b.x - mon.x, b.y - mon.y);
-            if b.w >= b.h {
+            let (edge, depth, side) = if b.w >= b.h {
                 if by + b.h / 2.0 < h / 2.0 {
-                    Edge::Top
+                    (Edge::Top, by + b.h, 1)
                 } else {
-                    Edge::Bottom
+                    (Edge::Bottom, h - by, 3)
                 }
             } else if bx + b.w / 2.0 < w / 2.0 {
-                Edge::Left
+                (Edge::Left, bx + b.w, 0)
             } else {
-                Edge::Right
-            }
+                (Edge::Right, w - bx, 2)
+            };
+            // What the bar covers without reserving it (`exclusive: false`).
+            inset = (depth - reserved[side]).max(0.0);
+            edge
         }
         None => {
             // No bar found: the side with the largest reserved space.
-            let idx = (0..4)
-                .max_by(|a, b| reserved[*a].partial_cmp(&reserved[*b]).unwrap())
-                .unwrap_or(3);
-            if reserved[idx] <= 0.0 {
-                Edge::Bottom
-            } else {
-                [Edge::Left, Edge::Top, Edge::Right, Edge::Bottom][idx]
-            }
+            crate::widest(&reserved).unwrap_or(Edge::Bottom)
         }
     };
     Ok(Anchor {
@@ -238,17 +252,20 @@ pub fn compute_anchor(
         reserved,
         center,
         physical: false,
+        inset,
     })
 }
 
 /// Queries Hyprland for the current anchor. `None` outside Hyprland.
-pub fn anchor(namespace: &str, center: bool) -> Option<Anchor> {
+/// `bar_namespace` is the bar's layer-shell namespace (`waybar`), not the
+/// drawer's.
+pub fn anchor(bar_namespace: &str, center: bool) -> Option<Anchor> {
     socket()?;
     let cursor = query("j/cursorpos").unwrap_or_default();
     let monitors = query("j/monitors").ok()?;
     let layers = query("j/layers").unwrap_or_default();
     let cursor = if center { String::new() } else { cursor };
-    compute_anchor(&cursor, &monitors, &layers, namespace, center).ok()
+    compute_anchor(&cursor, &monitors, &layers, bar_namespace, center).ok()
 }
 
 #[cfg(test)]
@@ -302,5 +319,128 @@ mod tests {
         let a = compute_anchor(r#"{"x":700,"y":5}"#, m, "{}", "waybar", false).unwrap();
         assert_eq!(a.width, 1440.0);
         assert_eq!(a.edge, Edge::Top);
+    }
+
+    fn bars(layers: &str, cursor: (f64, f64)) -> Anchor {
+        let cursor = format!(r#"{{"x":{},"y":{}}}"#, cursor.0, cursor.1);
+        compute_anchor(&cursor, MONITORS, layers, "waybar", false).unwrap()
+    }
+
+    #[test]
+    fn of_two_bars_the_clicked_one_counts() {
+        let top = r#"{"x":0,"y":0,"w":2560,"h":30,"namespace":"waybar"}"#;
+        let bottom = r#"{"x":0,"y":1400,"w":2560,"h":40,"namespace":"waybar"}"#;
+        for (a, b) in [(top, bottom), (bottom, top)] {
+            let l = format!(r#"{{"DP-3":{{"levels":{{"2":[{a},{b}]}}}}}}"#);
+            assert_eq!(bars(&l, (2400.0, 1420.0)).edge, Edge::Bottom);
+            assert_eq!(bars(&l, (100.0, 10.0)).edge, Edge::Top);
+            // Off both: the nearest.
+            assert_eq!(bars(&l, (100.0, 300.0)).edge, Edge::Top);
+            assert_eq!(bars(&l, (100.0, 1100.0)).edge, Edge::Bottom);
+        }
+    }
+
+    #[test]
+    fn the_edge_goes_by_the_bar_s_middle() {
+        let right =
+            r#"{"DP-3":{"levels":{"2":[{"x":2520,"y":0,"w":40,"h":1440,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(right, (2530.0, 700.0)).edge, Edge::Right);
+        // Other surfaces don't count, nor does a bar on another monitor.
+        let dock = r#"{"DP-3":{"levels":{"2":[{"x":0,"y":0,"w":2560,"h":60,"namespace":"dock"}]}},
+                       "DP-2":{"levels":{"2":[{"x":2560,"y":0,"w":2560,"h":30,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(dock, (100.0, 10.0)).edge, Edge::Bottom);
+        // Tall enough to start above the middle.
+        let deep =
+            r#"{"DP-3":{"levels":{"2":[{"x":0,"y":700,"w":2560,"h":740,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(deep, (100.0, 1000.0)).edge, Edge::Bottom);
+    }
+
+    #[test]
+    fn a_bar_reaching_past_its_reserved_space_is_inset() {
+        // Reserved 24 at the bottom, see MONITORS.
+        let l =
+            r#"{"DP-3":{"levels":{"2":[{"x":0,"y":1400,"w":2560,"h":34,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(l, (100.0, 1410.0)).inset, 16.0);
+        let l = r#"{"DP-3":{"levels":{"2":[{"x":0,"y":6,"w":2560,"h":34,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(l, (100.0, 10.0)).inset, 40.0);
+        let l = r#"{"DP-3":{"levels":{"2":[{"x":4,"y":0,"w":36,"h":1440,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(l, (10.0, 700.0)).inset, 40.0);
+        let l =
+            r#"{"DP-3":{"levels":{"2":[{"x":2520,"y":0,"w":36,"h":1440,"namespace":"waybar"}]}}}"#;
+        assert_eq!(bars(l, (2530.0, 700.0)).inset, 40.0);
+        assert_eq!(bars(LAYERS, (100.0, 1430.0)).inset, 0.0);
+    }
+
+    fn monitor(json: &str) -> Monitor {
+        serde_json::from_str(json).unwrap()
+    }
+
+    #[test]
+    fn a_rotated_monitor_swaps_its_sides() {
+        let m = monitor(r#"{"name":"a","x":0,"y":0,"width":2560,"height":1440,"transform":1}"#);
+        assert_eq!(m.logical(), (1440.0, 2560.0));
+        let m = monitor(r#"{"name":"a","x":0,"y":0,"width":2560,"height":1440,"transform":2}"#);
+        assert_eq!(m.logical(), (2560.0, 1440.0));
+    }
+
+    #[test]
+    fn a_scale_printed_with_two_decimals() {
+        for (w, h, printed, size) in [
+            (2560, 1440, "1.33", (1920.0, 1080.0)),
+            (3840, 2160, "1.33", (2880.0, 1620.0)),
+            (3840, 2160, "1.07", (3600.0, 2025.0)),
+            (3840, 2160, "1.67", (2304.0, 1296.0)),
+            (2880, 1800, "1.5", (1920.0, 1200.0)),
+            (2560, 1440, "1.33333337", (1920.0, 1080.0)),
+        ] {
+            let m = monitor(&format!(
+                r#"{{"name":"a","x":0,"y":0,"width":{w},"height":{h},"scale":{printed}}}"#
+            ));
+            assert_eq!(m.logical(), size, "{w}x{h} at {printed}");
+        }
+        // Nothing nearby comes out whole: as printed.
+        let m = monitor(r#"{"name":"a","x":0,"y":0,"width":1366,"height":768,"scale":1.21}"#);
+        assert_eq!(m.logical(), (1366.0 / 1.21, 768.0 / 1.21));
+    }
+
+    #[test]
+    fn the_monitor_next_to_a_scaled_one() {
+        let m = r#"[{"name":"L","x":0,"y":0,"width":2560,"height":1440,"scale":1.33},
+                    {"name":"R","x":1920,"y":0,"width":1920,"height":1080,"scale":1.0}]"#;
+        let a = compute_anchor(r#"{"x":1921,"y":500}"#, m, "{}", "waybar", false).unwrap();
+        assert_eq!(a.monitor.as_deref(), Some("R"));
+        assert_eq!((a.x, a.y), (1.0, 500.0));
+    }
+
+    #[test]
+    fn a_cursor_below_the_layout_s_origin() {
+        let m =
+            r#"[{"name":"up","x":-100,"y":-1080,"width":1920,"height":1080,"reserved":[7,0,0,0]}]"#;
+        let a = compute_anchor(r#"{"x":-40,"y":-1000}"#, m, "{}", "waybar", false).unwrap();
+        assert_eq!((a.x, a.y), (60.0, 80.0));
+        assert_eq!(a.edge, Edge::Left);
+    }
+
+    #[test]
+    fn layers_keep_their_level_and_process() {
+        let all = parse_layers(LAYERS).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(
+            all.iter()
+                .all(|(level, l)| level == "2" && l.pid == Some(1))
+        );
+        let l = &all[0].1;
+        assert!(l.contains(l.x, l.y) && l.contains(l.x + l.w - 1.0, l.y + l.h - 1.0));
+        assert!(!l.contains(l.x + l.w, l.y) && !l.contains(l.x, l.y - 1.0));
+        assert!(parse_layers("").is_err());
+    }
+
+    #[test]
+    fn the_lock_file_names_the_display() {
+        let d = crate::testing::Scratch::new("lock");
+        let sock = d.join(".socket.sock");
+        assert_eq!(display(&sock), None);
+        std::fs::write(d.join("hyprland.lock"), "841\nwayland-1\n").unwrap();
+        assert_eq!(display(&sock).as_deref(), Some("wayland-1"));
     }
 }

@@ -103,7 +103,7 @@ pub fn compute_anchor(focused_json: &str, hint: BarHint, center: bool) -> Result
         height: size.height,
         reserved,
         center,
-        physical: false,
+        ..Anchor::default()
     })
 }
 
