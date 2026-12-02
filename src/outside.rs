@@ -31,8 +31,9 @@ const SAME_CLICK: Duration = Duration::from_millis(600);
 enum Msg {
     /// Presses are being reported (or can't be) for this opening.
     Watching(Option<Presses>),
-    /// A press, and the layer surfaces at that moment.
-    Press(Press, Vec<(String, hypr::Layer)>),
+    /// A press, and the layer surfaces at that moment (`None` when Hyprland
+    /// did not say).
+    Press(Press, Option<Vec<(String, hypr::Layer)>>),
 }
 
 pub struct Outside {
@@ -103,7 +104,7 @@ impl Outside {
             let on_press = {
                 let tx = tx.clone();
                 move |p| {
-                    let _ = tx.send_blocking(Msg::Press(p, hypr::layers().unwrap_or_default()));
+                    let _ = tx.send_blocking(Msg::Press(p, hypr::layers().ok()));
                 }
             };
             let _ = tx.send_blocking(Msg::Watching(watch(&name, on_press)));
@@ -155,7 +156,9 @@ impl Outside {
                 *self.presses.borrow_mut() = p;
                 self.apply_region();
             }
-            Msg::Press(p, layers) => {
+            // Without the layers a press on the panel looks like one outside.
+            Msg::Press(_, None) => {}
+            Msg::Press(p, Some(layers)) => {
                 let own = layers.iter().find(|(_, l)| l.namespace == self.name);
                 if let Some((_, l)) = own
                     && (self.rect.get().contains(p.x - l.x, p.y - l.y)
