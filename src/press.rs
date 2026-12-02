@@ -28,10 +28,25 @@ pub struct Presses {
     name: String,
     id: String,
     events: UnixStream,
+    closed: bool,
+}
+
+impl Presses {
+    /// Removes the binds and waits until Hyprland has, at most 800 ms. For a
+    /// process about to exit: dropping does it on a thread, which the exit
+    /// would stop, leaving the binds in Hyprland.
+    pub fn close(mut self) {
+        self.closed = true;
+        let _ = self.events.shutdown(std::net::Shutdown::Both);
+        let _ = hypr::query(&format!("eval {}", unbind_code(&self.name, &self.id)));
+    }
 }
 
 impl Drop for Presses {
     fn drop(&mut self) {
+        if self.closed {
+            return;
+        }
         let _ = self.events.shutdown(std::net::Shutdown::Both);
         let code = unbind_code(&self.name, &self.id);
         // The compositor may be busy; closing must not wait for it.
@@ -74,7 +89,12 @@ pub fn watch(name: &str, on_press: impl Fn(Press) + Send + 'static) -> Option<Pr
             }
         }
     });
-    Some(Presses { name, id, events })
+    Some(Presses {
+        name,
+        id,
+        events,
+        closed: false,
+    })
 }
 
 /// The table in Hyprland's Lua state that holds one drawer's binds.

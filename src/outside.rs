@@ -134,6 +134,15 @@ impl Outside {
         self.apply_region();
     }
 
+    /// Call it before the process exits: removes the binds and waits for that
+    /// (at most 800 ms), which [`closing`](Self::closing) leaves to a thread.
+    pub fn shutdown(&self) {
+        self.open.set(false);
+        if let Some(p) = self.presses.borrow_mut().take() {
+            p.close();
+        }
+    }
+
     /// Whether a toggle is the second half of a click on the bar that has
     /// already closed the drawer. Call it before opening on a toggle, and
     /// stay closed when it says so: the press closed the drawer, and the bar
