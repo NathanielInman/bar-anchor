@@ -189,7 +189,7 @@ impl Outside {
         let empty = || cairo::Region::create();
         if !self.open.get() {
             surface.set_input_region(Some(&empty()));
-        } else if self.presses.borrow().is_some() {
+        } else if self.presses.borrow().is_some() && !has_touch(&surface) {
             let r = self.rect.get();
             if r.w <= 0.0 || r.h <= 0.0 {
                 return;
@@ -208,6 +208,16 @@ impl Outside {
         // The region travels with the next frame.
         surface.queue_render();
     }
+}
+
+/// A touch screen is attached. Hyprland reports mouse presses only, so there
+/// the window keeps the monitor: a tap outside closes the drawer, and is
+/// spent.
+fn has_touch(surface: &gtk::gdk::Surface) -> bool {
+    surface
+        .display()
+        .default_seat()
+        .is_some_and(|s| s.capabilities().contains(gtk::gdk::SeatCapabilities::TOUCH))
 }
 
 /// Whether a point is on an open popover or menu, which may reach past the
