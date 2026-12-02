@@ -20,7 +20,12 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_millis(300);
 
 /// The shared folder, or `None` without `XDG_RUNTIME_DIR`.
+/// `BAR_ANCHOR_RUNTIME_DIR` moves it, for a development build that must leave
+/// the installed drawers alone.
 pub fn dir() -> Option<PathBuf> {
+    if let Some(d) = crate::runtime_override() {
+        return Some(d.join("drawers"));
+    }
     let rt = std::env::var_os("XDG_RUNTIME_DIR")?;
     Some(PathBuf::from(rt).join("bar-anchor").join("drawers"))
 }

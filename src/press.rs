@@ -60,10 +60,7 @@ impl Drop for Presses {
 /// until the returned [`Presses`] is dropped. `name` is the drawer's
 /// layer-shell namespace. `None` when the compositor can't report presses.
 pub fn watch(name: &str, on_press: impl Fn(Press) + Send + 'static) -> Option<Presses> {
-    let name: String = name
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
-        .collect();
+    let name = scoped(name, crate::runtime_override().as_deref());
     let path = hypr::socket()?.with_file_name(".socket2.sock");
     let events = UnixStream::connect(path).ok()?;
     let reader = events.try_clone().ok()?;
@@ -95,6 +92,26 @@ pub fn watch(name: &str, on_press: impl Fn(Press) + Send + 'static) -> Option<Pr
         events,
         closed: false,
     })
+}
+
+/// The name binds and press events go by: the drawer's, safe to put in Lua,
+/// plus a hash of `BAR_ANCHOR_RUNTIME_DIR` when that is set, so a development
+/// drawer neither clears the installed one's binds nor hears its presses.
+fn scoped(name: &str, runtime: Option<&std::path::Path>) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
+        .collect();
+    match runtime {
+        Some(dir) => {
+            let mut h: u32 = 0x811c_9dc5;
+            for b in dir.as_os_str().as_encoded_bytes() {
+                h = (h ^ *b as u32).wrapping_mul(0x0100_0193);
+            }
+            format!("{name}-{h:08x}")
+        }
+        None => name,
+    }
 }
 
 /// The table in Hyprland's Lua state that holds one drawer's binds.
@@ -168,6 +185,16 @@ mod tests {
         assert_eq!(parse("custom>>bar-anchor-press tannoy 1", "tannoy"), None);
         assert_eq!(parse("custom>>something else", "tannoy"), None);
         assert_eq!(parse("workspace>>2", "tannoy"), None);
+    }
+
+    #[test]
+    fn a_moved_runtime_dir_has_its_own_binds() {
+        use std::path::Path;
+        assert_eq!(scoped("tan\"noy", None), "tannoy");
+        let dev = scoped("tannoy", Some(Path::new("/tmp/dev")));
+        assert!(dev.starts_with("tannoy-"));
+        assert_ne!(dev, scoped("tannoy", Some(Path::new("/tmp/other"))));
+        assert_eq!(parse("custom>>bar-anchor-press tannoy 1 2", &dev), None);
     }
 
     #[test]

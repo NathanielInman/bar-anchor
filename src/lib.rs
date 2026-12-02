@@ -144,6 +144,15 @@ pub(crate) fn along_bar(
     }
 }
 
+/// `BAR_ANCHOR_RUNTIME_DIR`: where a development build keeps what it shares
+/// with other drawers, to leave the installed ones alone.
+#[cfg(unix)]
+fn runtime_override() -> Option<std::path::PathBuf> {
+    std::env::var_os("BAR_ANCHOR_RUNTIME_DIR")
+        .filter(|v| !v.is_empty())
+        .map(Into::into)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
