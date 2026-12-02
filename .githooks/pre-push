@@ -32,7 +32,7 @@ for p in $platforms; do
     continue
   fi
   echo "pre-push: clippy for $p ($target)" >&2
-  if ! "${run[@]}" cargo clippy --workspace --all-targets --locked --target "$target" -- -D warnings; then
+  if ! ${run[@]+"${run[@]}"} cargo clippy --workspace --all-targets --locked --target "$target" -- -D warnings; then
     echo "error: the $p build is broken; fix it before pushing" >&2
     exit 1
   fi
