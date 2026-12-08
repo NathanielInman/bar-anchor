@@ -28,6 +28,8 @@ pub mod drawers;
 pub mod hypr;
 #[cfg(unix)]
 mod ipc;
+#[cfg(unix)]
+pub mod link;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod look;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
