@@ -44,7 +44,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Linux libraries
         timeout-minutes: 10
-        run: .github/scripts/gtk4-layer-shell.sh
+        uses: ./.github/actions/gtk4-layer-shell
       - run: cargo fmt -- --check
       - run: cargo test --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
