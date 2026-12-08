@@ -50,6 +50,8 @@ pub mod stage;
 pub mod sway;
 #[cfg(test)]
 mod testing;
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+pub mod widgets;
 
 pub use place::{Rect, SIDE_MARGIN, place};
 use serde::{Deserialize, Serialize};

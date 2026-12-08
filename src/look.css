@@ -190,3 +190,44 @@ window.drawer scrolledwindow overshoot.top, window.drawer scrolledwindow oversho
 
 /* What the drawer last heard, while it hears nothing. */
 .panel.stale-data .tile, .panel.stale-data .row { opacity: 0.45; }
+
+/* ---- header (widgets::Header) ---- */
+.header .lamp { font-size: 14px; }
+.header .brand { color: @ba_bright; font-weight: bold; letter-spacing: 2px; font-size: 12px; }
+.header .sub { color: @ba_dim; font-size: 11px; }
+.header .chip {
+  font-size: 11px;
+  font-weight: bold;
+  padding: 2px 9px;
+  border-radius: 999px;
+  color: @ba_dim;
+  background: alpha(@ba_idle, 0.2);
+}
+.header .chip.go { color: @ba_go; background: alpha(@ba_go, 0.14); }
+.header .chip.caution { color: @ba_caution; background: alpha(@ba_caution, 0.14); }
+.header .chip.stop { color: @ba_stop; background: alpha(@ba_stop, 0.16); }
+.header .chip.frost { color: @ba_frost; background: alpha(@ba_frost, 0.14); }
+.header .chip.violet { color: @ba_violet; background: alpha(@ba_violet, 0.15); }
+.header .chip.idle { color: @ba_dim; background: alpha(@ba_idle, 0.2); }
+
+/* ---- notice line (widgets::Notice) ---- */
+.notice { color: @ba_dim; font-size: 11px; }
+.notice.error { color: @ba_stop; }
+
+/* ---- small widgets ---- */
+.footer .sep { color: @ba_dim; }
+.badge.key { color: @ba_bright; font-weight: bold; }
+.empty { padding: 18px 4px; font-size: 12px; }
+
+/* A level bar for how much is used (widgets::meter). */
+levelbar.meter trough { min-height: 6px; background: @ba_track; border: none; border-radius: 999px; padding: 0; }
+levelbar.meter block { min-height: 6px; border: none; border-radius: 999px; }
+levelbar.meter block.filled { background: @ba_accent; }
+levelbar.meter block.empty { background: transparent; }
+levelbar.meter.go block.filled { background: @ba_go; }
+levelbar.meter.caution block.filled { background: @ba_caution; }
+levelbar.meter.stop block.filled { background: @ba_stop; }
+levelbar.meter.frost block.filled { background: @ba_frost; }
+levelbar.meter.violet block.filled { background: @ba_violet; }
+levelbar.meter.idle block.filled { background: @ba_idle; }
+levelbar.meter.over block.filled { background: @ba_stop; }
