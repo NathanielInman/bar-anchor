@@ -1,5 +1,5 @@
 //! `Stage`: fills the layer surface and places the panel
-//! next to the bar with [`bar_anchor::place`]. A click on the empty area
+//! next to the bar with [`crate::place`]. A click on the empty area
 //! around the panel closes the drawer.
 
 use crate::{Anchor, Rect, SIDE_MARGIN, place};

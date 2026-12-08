@@ -23,6 +23,8 @@ pub struct Motion {
     /// How much of the child shows at progress 0, as a share of its size,
     /// unfolding from the origin. 1.0 shows all of it throughout.
     pub from_reveal: f64,
+    /// Horizontal offset at progress 0, in pixels.
+    pub from_dx: f64,
     /// Vertical offset at progress 0, in pixels.
     pub from_dy: f64,
     pub stiffness: f64,
@@ -33,6 +35,7 @@ impl Motion {
     /// The panel, out of the bar icon.
     pub const PANEL: Motion = Motion {
         from_reveal: 0.45,
+        from_dx: 0.0,
         from_dy: 26.0,
         stiffness: 340.0,
         damping: 24.0,
@@ -40,6 +43,7 @@ impl Motion {
     /// A tile or row, after the panel.
     pub const ROW: Motion = Motion {
         from_reveal: 1.0,
+        from_dx: 0.0,
         from_dy: 12.0,
         stiffness: 420.0,
         damping: 26.0,
@@ -47,10 +51,30 @@ impl Motion {
     /// A tile's nudge when the thing it stands for starts.
     pub const NUDGE: Motion = Motion {
         from_reveal: 1.0,
+        from_dx: 0.0,
         from_dy: 4.0,
         stiffness: 600.0,
         damping: 18.0,
     };
+}
+
+impl Motion {
+    /// The same motion arriving from the bar's side: up from a bottom bar,
+    /// down from a top one, sideways from a side one.
+    pub fn from_bar(self, edge: Option<crate::Edge>) -> Motion {
+        let d = self.from_dx.abs().max(self.from_dy.abs());
+        let (from_dx, from_dy) = match edge {
+            Some(crate::Edge::Top) => (0.0, -d),
+            Some(crate::Edge::Left) => (-d, 0.0),
+            Some(crate::Edge::Right) => (d, 0.0),
+            Some(crate::Edge::Bottom) | None => (0.0, d),
+        };
+        Motion {
+            from_dx,
+            from_dy,
+            ..self
+        }
+    }
 }
 
 /// When the `n`th row of an opening drawer starts to move, in ms: after the
@@ -135,9 +159,9 @@ mod imp {
             if opacity <= 0.001 {
                 return;
             }
-            let dy = (1.0 - p) * m.from_dy;
+            let (dx, dy) = ((1.0 - p) * m.from_dx, (1.0 - p) * m.from_dy);
             snapshot.save();
-            snapshot.translate(&Point::new(0.0, dy as f32));
+            snapshot.translate(&Point::new(dx as f32, dy as f32));
             let clip = (m.from_reveal < 1.0).then(|| self.reveal(m.from_reveal, p));
             if let Some(c) = &clip {
                 snapshot.push_rounded_clip(c);
@@ -350,6 +374,23 @@ impl Spring {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_comes_from_the_bar() {
+        use crate::Edge;
+        let m = |e| Motion::PANEL.from_bar(Some(e));
+        assert_eq!(
+            (m(Edge::Bottom).from_dx, m(Edge::Bottom).from_dy),
+            (0.0, 26.0)
+        );
+        assert_eq!((m(Edge::Top).from_dx, m(Edge::Top).from_dy), (0.0, -26.0));
+        assert_eq!((m(Edge::Left).from_dx, m(Edge::Left).from_dy), (-26.0, 0.0));
+        assert_eq!(
+            (m(Edge::Right).from_dx, m(Edge::Right).from_dy),
+            (26.0, 0.0)
+        );
+        assert_eq!(m(Edge::Top).from_bar(Some(Edge::Bottom)).from_dy, 26.0);
+    }
 
     #[test]
     fn rows_follow_the_panel_and_stop_spreading() {
