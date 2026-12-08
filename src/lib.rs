@@ -21,6 +21,8 @@
 
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod boot;
+#[cfg(unix)]
+pub mod control;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod drawer;
 #[cfg(unix)]
