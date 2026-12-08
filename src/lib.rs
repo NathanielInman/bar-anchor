@@ -20,6 +20,8 @@
 //! wire format.
 
 #[cfg(all(target_os = "linux", feature = "gtk"))]
+pub mod boot;
+#[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod drawer;
 #[cfg(unix)]
 pub mod drawers;
