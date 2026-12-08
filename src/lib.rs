@@ -45,6 +45,8 @@ pub mod palette;
 mod place;
 #[cfg(unix)]
 pub mod press;
+#[cfg(target_os = "linux")]
+pub mod setup;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod stage;
 pub mod sway;
