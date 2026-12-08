@@ -23,7 +23,7 @@ Rust 1.92.
 
 ```toml
 [dependencies]
-bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.4.0" }
+bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.4.1" }
 ```
 
 ```rust
@@ -163,7 +163,7 @@ builds it into `/usr/local`, after dropping apt mirrors that don't resolve
 `PKG_CONFIG_PATH` and `LD_LIBRARY_PATH` for the rest of the job.
 
 ```yaml
-- uses: NathanielInman/bar-anchor/.github/actions/gtk4-layer-shell@v0.4.0
+- uses: NathanielInman/bar-anchor/.github/actions/gtk4-layer-shell@v0.4.1
   with:
     version: v1.3.0                 # the default; checked against its commit
     packages: libgtk-4-bin          # more apt packages, if any
@@ -189,7 +189,7 @@ permissions:
   contents: read
 jobs:
   release:
-    uses: NathanielInman/bar-anchor/.github/workflows/release.yml@v0.4.0
+    uses: NathanielInman/bar-anchor/.github/workflows/release.yml@v0.4.1
     permissions:
       contents: write
     with:
@@ -226,7 +226,7 @@ manifests in a job of its own, as whoever pushed the tag:
 ```yaml
 jobs:
   release:
-    uses: NathanielInman/bar-anchor/.github/workflows/release.yml@v0.4.0
+    uses: NathanielInman/bar-anchor/.github/workflows/release.yml@v0.4.1
     permissions:
       contents: write
     with:
