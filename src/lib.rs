@@ -27,6 +27,7 @@ mod ipc;
 pub mod niri;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod outside;
+pub mod palette;
 mod place;
 #[cfg(unix)]
 pub mod press;
