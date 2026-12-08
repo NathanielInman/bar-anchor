@@ -5,7 +5,7 @@
 //! An app calls [`install`] once with its own stylesheet, which styles only
 //! the app's own widgets and uses the `@ba_` tokens. Overrides load last:
 //! `~/.config/bar-anchor/style.css` for every drawer, then
-//! `~/.config/<app>/style.css` for one.
+//! `~/.config/<app>/style.css` for one. Both reload when they change.
 
 use gtk::gdk;
 use gtk::prelude::*;
@@ -17,6 +17,7 @@ pub const BASE_CSS: &str = include_str!("look.css");
 
 thread_local! {
     static FONT: RefCell<Option<gtk::CssProvider>> = const { RefCell::new(None) };
+    static WATCHES: RefCell<Vec<gtk::gio::FileMonitor>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Tokens and the base stylesheet, as one string.
@@ -61,17 +62,36 @@ pub fn install(
     if !app_css.is_empty() {
         add(app_css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1);
     }
-    let files = [shared_style_file(), app_style_file];
-    for (i, f) in files.into_iter().flatten().enumerate() {
-        if f.exists() {
-            let p = gtk::CssProvider::new();
-            p.load_from_path(&f);
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &p,
-                gtk::STYLE_PROVIDER_PRIORITY_USER + i as u32,
-            );
+    // Each override has its own provider, loaded now (empty when the file
+    // is missing) and again whenever the file changes, so an edit shows
+    // without restarting the drawer.
+    let files: Vec<PathBuf> = [shared_style_file(), app_style_file]
+        .into_iter()
+        .flatten()
+        .collect();
+    let mut overrides = vec![];
+    for (i, f) in files.iter().enumerate() {
+        let p = gtk::CssProvider::new();
+        load_override(&p, f);
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &p,
+            gtk::STYLE_PROVIDER_PRIORITY_USER + i as u32,
+        );
+        overrides.push((p, f.clone()));
+    }
+    let monitors = crate::boot::watch_files(files, move || {
+        for (p, f) in &overrides {
+            load_override(p, f);
         }
+    });
+    WATCHES.with(|w| w.borrow_mut().extend(monitors));
+}
+
+fn load_override(p: &gtk::CssProvider, f: &std::path::Path) {
+    match std::fs::read_to_string(f) {
+        Ok(css) => p.load_from_string(&css),
+        Err(_) => p.load_from_string(""),
     }
 }
 
