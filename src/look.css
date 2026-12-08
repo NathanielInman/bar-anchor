@@ -217,7 +217,7 @@ window.drawer scrolledwindow overshoot.top, window.drawer scrolledwindow oversho
 /* ---- small widgets ---- */
 .footer .sep { color: @ba_dim; }
 .badge.key { color: @ba_bright; font-weight: bold; }
-.empty { padding: 18px 4px; font-size: 12px; }
+label.empty { padding: 18px 4px; font-size: 12px; }
 
 /* A level bar for how much is used (widgets::meter). */
 levelbar.meter trough { min-height: 6px; background: @ba_track; border: none; border-radius: 999px; padding: 0; }
