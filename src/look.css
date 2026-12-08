@@ -1,0 +1,192 @@
+/* The drawers' shared look (bar-anchor `look`). The color tokens come first,
+   from `palette`; an app's own stylesheet adds only its own widgets.
+   Override anything for every drawer in ~/.config/bar-anchor/style.css, or
+   for one app in ~/.config/<app>/style.css. Redefining an @define-color
+   ba_ token recolors every drawer at once. */
+
+window.drawer {
+  background: transparent;
+  color: @ba_fg;
+  font-family: monospace;
+  font-size: 13px;
+}
+/* Every child on the drawer's font, whatever the GTK theme says. */
+window.drawer * { font-family: inherit; }
+window.drawer list, window.drawer row { color: @ba_fg; }
+window.drawer tooltip { background: @ba_menu; color: @ba_fg; border: 1px solid @ba_border; }
+
+.panel {
+  background: @ba_panel;
+  border: 1px solid @ba_border;
+  border-radius: 16px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(0, 0, 0, 0.35);
+  padding: 12px 12px 0 12px;
+}
+
+.dim { color: @ba_dim; }
+.bright { color: @ba_bright; }
+.go { color: @ba_go; }
+.caution { color: @ba_caution; }
+.stop { color: @ba_stop; }
+.frost { color: @ba_frost; }
+.violet { color: @ba_violet; }
+.title { font-weight: bold; font-size: 14px; }
+.section { color: @ba_dim; font-size: 10px; letter-spacing: 1.5px; }
+
+/* ---- tabs ---- */
+.tabs button {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  color: @ba_dim;
+  padding: 4px 10px;
+  border-radius: 8px;
+  min-height: 0;
+  transition: background-color 200ms, color 200ms;
+}
+.tabs button:hover { color: @ba_fg; }
+.tabs button.active { background: @ba_tile_hover; color: @ba_fg; }
+.tabs button .count { color: @ba_dim; margin-left: 5px; }
+.tabs button .alert { color: @ba_stop; margin-left: 5px; font-weight: bold; }
+
+entry.search, window.drawer entry {
+  background: transparent;
+  border: 1px solid @ba_border;
+  border-radius: 8px;
+  color: @ba_fg;
+  min-height: 26px;
+  padding: 0 8px;
+  box-shadow: none;
+  outline: none;
+}
+window.drawer entry text placeholder { color: @ba_dim; opacity: 1; }
+window.drawer entry:focus-within { border-color: @ba_accent; }
+
+/* ---- tiles and rows ---- */
+.tile {
+  background: @ba_tile;
+  border: 1px solid transparent;
+  border-radius: 11px;
+  padding: 9px 10px;
+  transition: background-color 250ms, border-color 350ms;
+}
+.tile:hover { background: @ba_tile_hover; }
+.tile.go { border-color: alpha(@ba_go, 0.45); }
+.tile.caution { border-color: alpha(@ba_caution, 0.40); }
+.tile.stop { border-color: alpha(@ba_stop, 0.55); background: mix(@ba_tile, @ba_stop, 0.10); }
+.tile.frost { border-color: alpha(@ba_frost, 0.40); }
+.tile.violet { border-color: alpha(@ba_violet, 0.55); }
+.tile .name { font-weight: bold; font-size: 13.5px; color: @ba_fg; }
+.tile .sub { color: @ba_dim; font-size: 11px; }
+.tile .status { font-size: 11.5px; color: @ba_dim; }
+/* Last, so the selection shows on a tile in any state. */
+.tile.selected { border-color: @ba_accent; box-shadow: 0 0 0 1px @ba_accent; }
+
+.row { padding: 6px 8px; border-radius: 8px; transition: background-color 150ms; }
+.row:hover, .row.selected { background: @ba_tile; }
+
+.well {
+  background: @ba_well;
+  border: 1px solid alpha(@ba_border, 0.6);
+  border-radius: 8px;
+}
+
+/* ---- small marks ---- */
+.hint {
+  background: @ba_hint;
+  color: @ba_bright;
+  font-weight: bold;
+  font-size: 10.5px;
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.badge {
+  border: 1px solid @ba_border;
+  border-radius: 5px;
+  padding: 0 5px;
+  font-size: 10.5px;
+  color: @ba_dim;
+}
+.badge.go { color: @ba_go; border-color: alpha(@ba_go, 0.5); }
+.badge.caution { color: @ba_caution; border-color: alpha(@ba_caution, 0.5); }
+.badge.stop { color: @ba_stop; border-color: alpha(@ba_stop, 0.5); }
+.badge.frost { color: @ba_frost; border-color: alpha(@ba_frost, 0.5); }
+
+/* Drawn widgets (lamps, sparklines, meters) take their color from CSS. */
+.lamp, .spark, .meter { color: @ba_idle; }
+.lamp.go, .spark.go, .meter.go { color: @ba_go; }
+.lamp.caution, .spark.caution, .meter.caution { color: @ba_caution; }
+.lamp.stop, .spark.stop, .meter.stop { color: @ba_stop; }
+.lamp.frost, .spark.frost, .meter.frost { color: @ba_frost; }
+.lamp.violet, .spark.violet, .meter.violet { color: @ba_violet; }
+.meter.track { color: @ba_track; }
+
+/* ---- buttons ---- */
+.actions button, button.flat-chip {
+  background: transparent;
+  border: 1px solid @ba_border;
+  border-radius: 7px;
+  padding: 2px 10px;
+  min-height: 0;
+  color: @ba_fg;
+  box-shadow: none;
+  font-size: 11.5px;
+}
+.actions button:hover, button.flat-chip:hover { border-color: @ba_accent; }
+.actions button.primary { background: @ba_accent; border-color: @ba_accent; color: @ba_ink; font-weight: bold; }
+.actions button.danger { background: @ba_stop; border-color: @ba_stop; color: @ba_ink; font-weight: bold; }
+.actions button.active { border-color: @ba_frost; color: @ba_frost; }
+
+/* ---- strips: a notice across the panel ---- */
+.strip { border-radius: 8px; padding: 4px 10px; background: alpha(@ba_fg, 0.03); border: 1px solid @ba_border; }
+.strip.caution { color: @ba_caution; background: alpha(@ba_caution, 0.07); border-color: alpha(@ba_caution, 0.25); }
+.strip.stop { color: @ba_stop; background: alpha(@ba_stop, 0.08); border-color: alpha(@ba_stop, 0.35); }
+.strip.offline { color: @ba_ink; background: @ba_caution; border: none; font-weight: bold; }
+
+/* ---- footer ---- */
+.footer {
+  border-top: 1px solid @ba_border;
+  padding: 7px 4px 9px 4px;
+  font-size: 11px;
+  color: @ba_dim;
+}
+.footer .key { color: @ba_fg; }
+.toast { color: @ba_fg; }
+.toast.error { color: @ba_stop; }
+
+/* ---- menus ---- */
+.menu {
+  background: @ba_menu;
+  border: 1px solid @ba_border;
+  border-radius: 11px;
+  padding: 6px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.6);
+}
+.menu .title { padding: 2px 8px 6px 8px; }
+.menu list { background: transparent; }
+.menu row { border-radius: 7px; padding: 4px 8px; background: transparent; }
+.menu row:selected, .menu row:hover { background: @ba_tile_hover; color: @ba_fg; }
+.menu row:selected label { color: @ba_fg; }
+.menu row:selected label.dim { color: @ba_dim; }
+.menu row:selected label.stop { color: @ba_stop; }
+.menu .key {
+  color: @ba_dim;
+  border: 1px solid @ba_border;
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 10px;
+}
+
+/* ---- hold to confirm ---- */
+progressbar.hold trough { min-height: 2px; background: transparent; border: none; }
+progressbar.hold progress { min-height: 2px; background: @ba_caution; border: none; border-radius: 1px; }
+
+/* ---- scrolling ---- */
+window.drawer scrollbar { background: transparent; }
+window.drawer scrollbar slider { background: alpha(@ba_fg, 0.18); min-width: 4px; }
+window.drawer scrolledwindow undershoot.top, window.drawer scrolledwindow undershoot.bottom,
+window.drawer scrolledwindow undershoot.left, window.drawer scrolledwindow undershoot.right,
+window.drawer scrolledwindow overshoot.top, window.drawer scrolledwindow overshoot.bottom { background: none; }
+
+/* What the drawer last heard, while it hears nothing. */
+.panel.stale-data .tile, .panel.stale-data .row { opacity: 0.45; }
