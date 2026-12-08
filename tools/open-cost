@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Measures what opening a drawer costs: CPU in the first second after each
+open, and memory across the run. A drawer that opens smoothly spends well
+under 0.15 s per open and stays flat; one that scales text spends half a
+second or more and grows with every open.
+
+    tools/open-cost --process yard-board --show 'yard show' --hide 'yard hide'
+
+It opens the drawer on the screen, so run it while nothing else needs the
+screen. Exits 1 when an open after the first costs more than --limit.
+"""
+
+import argparse
+import os
+import shlex
+import subprocess
+import sys
+import time
+
+TCK = os.sysconf("SC_CLK_TCK")
+
+
+def pid_of(name):
+    out = subprocess.run(["pgrep", "-x", name], capture_output=True, text=True).stdout.split()
+    if not out:
+        sys.exit(f"error: no process named {name} is running")
+    return int(out[0])
+
+
+def cpu(pid):
+    with open(f"/proc/{pid}/stat") as f:
+        fields = f.read().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / TCK
+
+
+def rss_mb(pid):
+    with open(f"/proc/{pid}/status") as f:
+        for line in f:
+            if line.startswith("VmRSS:"):
+                return int(line.split()[1]) // 1024
+    return 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    who = ap.add_mutually_exclusive_group(required=True)
+    who.add_argument("--process", help="the drawer's process name (pgrep -x)")
+    who.add_argument("--pid", type=int, help="the drawer's process, when its name is shared")
+    ap.add_argument("--show", required=True, help="command that opens the drawer")
+    ap.add_argument("--hide", required=True, help="command that closes it")
+    ap.add_argument("--times", type=int, default=8)
+    ap.add_argument("--limit", type=float, default=0.25, help="seconds of CPU an open may cost")
+    a = ap.parse_args()
+    pid = a.pid or pid_of(a.process)
+    name = a.process or str(pid)
+    start_rss = rss_mb(pid)
+    costs = []
+    for i in range(a.times):
+        subprocess.run(shlex.split(a.show), capture_output=True)
+        c0 = cpu(pid)
+        time.sleep(1.0)
+        costs.append(cpu(pid) - c0)
+        subprocess.run(shlex.split(a.hide), capture_output=True)
+        time.sleep(0.8)
+    end_rss = rss_mb(pid)
+    print(f"{name}: CPU per open (s): " + " ".join(f"{c:.2f}" for c in costs))
+    print(f"{name}: memory {start_rss} MB -> {end_rss} MB over {a.times} opens")
+    warm = costs[1:] or costs
+    worst = max(warm)
+    if worst > a.limit:
+        print(f"error: an open cost {worst:.2f} s of CPU, over the {a.limit:.2f} s limit", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
