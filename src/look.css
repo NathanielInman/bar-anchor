@@ -221,7 +221,7 @@ label.empty { padding: 18px 4px; font-size: 12px; }
 
 /* A level bar for how much is used (widgets::meter). */
 levelbar.meter trough { min-height: 6px; background: @ba_track; border: none; border-radius: 999px; padding: 0; }
-levelbar.meter block { min-height: 6px; border: none; border-radius: 999px; }
+levelbar.meter block { min-height: 6px; min-width: 0; padding: 0; margin: 0; border: none; border-radius: 999px; }
 levelbar.meter block.filled { background: @ba_accent; }
 levelbar.meter block.empty { background: transparent; }
 levelbar.meter.go block.filled { background: @ba_go; }
