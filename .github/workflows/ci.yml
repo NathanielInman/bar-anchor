@@ -49,9 +49,13 @@ jobs:
       - run: cargo test --locked
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo clippy --all-targets --features gtk --locked -- -D warnings
-      - run: cargo test --features gtk --locked
+      - run: sudo apt-get install -y --no-install-recommends xvfb
+      # Under a display, so the motion guard (nothing opens scaled) runs.
+      - run: xvfb-run -a cargo test --features gtk --locked
         env:
           LD_LIBRARY_PATH: /usr/local/lib/x86_64-linux-gnu:/usr/local/lib
+          GDK_BACKEND: x11
+          BAR_ANCHOR_REQUIRE_DISPLAY: "1"
       # The other platforms, for a clone that never turned the hook on.
       - run: cargo clippy --all-targets --locked --target x86_64-pc-windows-gnu -- -D warnings
       - run: cargo clippy --all-targets --locked --target aarch64-apple-darwin -- -D warnings

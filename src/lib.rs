@@ -24,6 +24,8 @@ pub mod drawers;
 pub mod hypr;
 #[cfg(unix)]
 mod ipc;
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+pub mod motion;
 pub mod niri;
 #[cfg(all(target_os = "linux", feature = "gtk"))]
 pub mod outside;
