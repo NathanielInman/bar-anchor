@@ -19,6 +19,8 @@
 //! This crate started as Switchyard's anchoring code and keeps its [`Anchor`]
 //! wire format.
 
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+pub mod drawer;
 #[cfg(unix)]
 pub mod drawers;
 pub mod hypr;
