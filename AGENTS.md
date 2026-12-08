@@ -1,9 +1,11 @@
 # bar-anchor
 
-The anchoring crate shared by the waybar apps (roundhouse, tannoy, logbook,
-timetable, tablet, waybill, layover, switchyard, tender, daypress). Each pins
-it by git tag. Signal Box (`credential-broker/cmd/board_drawers.go`) speaks the
-`drawers` protocol in Go.
+The crate shared by the waybar drawer apps (roundhouse, tannoy, logbook,
+timetable, tablet, waybill, layover, switchyard, tender, daypress):
+placement, motion, look, the drawer lifecycle, widgets, keys, startup and
+release plumbing. Each pins it by git tag. Signal Box
+(`credential-broker/cmd/board_drawers.go`) speaks the `drawers` protocol in
+Go.
 
 - Before a commit: `cargo fmt --check`, `cargo clippy --all-targets --locked -- -D warnings`
   and `cargo test --locked`, both again with `--features gtk` (Linux), and

@@ -6,7 +6,7 @@ which monitor it's on and which edge the bar sits on. Hyprland knows the
 cursor, so the panel opens at the icon; sway and niri know only the monitor,
 so the panel opens on that monitor's bar where a `BarHint` from the bar's
 config says the icon is. `place` turns the answer into a panel rectangle and
-a scale origin, so the open animation grows out of the icon.
+an origin, so the open animation unfolds out of the icon.
 
 It's the shared crate behind the drawers of
 [Roundhouse](https://github.com/NathanielInman/roundhouse),
@@ -23,7 +23,7 @@ Rust 1.92.
 
 ```toml
 [dependencies]
-bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.3.2" }
+bar-anchor = { git = "https://github.com/NathanielInman/bar-anchor", tag = "v0.4.0" }
 ```
 
 ```rust
@@ -97,6 +97,189 @@ thread is done leaves them in Hyprland, so `shutdown` waits for it, at most
 
 The `Anchor` JSON is the wire format Switchyard started with, so a panel
 process can take it on its command line from the bar's process.
+
+## One look, one way to open
+
+Since 0.4.0 the drawers share more than placement, so they look and behave
+alike and a fix lands once. With the `gtk` feature:
+
+| Module | What it gives a drawer |
+|---|---|
+| `drawer` | The layer-shell window with its `Stage`, `Spring` and click-outside watch; `open`/`close`, the toggle rule (`toggle`), timers that run only while open (`every`), telling the daemon it is open (`Presence`, again after a reconnect), `quit`/`exit` that release the mouse binds, screenshots (`shoot`) |
+| `motion` | The open motion: the panel unfolds out of the icon from the bar's side, rows slide and fade (`stagger`). Nothing is drawn scaled: GTK rasterizes text afresh at every scale and Pango keeps every scaled font, so a scaled open got slower and bigger each time. A test fails if anything opens scaled |
+| `stage` | Places the panel next to the bar and closes on a click around it |
+| `look` | The palette as `@ba_` CSS tokens, a base stylesheet for panels, tabs, tiles, rows, badges, hints, footers, menus and scrollbars, the font, and overrides from `~/.config/bar-anchor/style.css` (every drawer) and `~/.config/<app>/style.css` (one) |
+| `widgets` | `label`, `wrapped`, `Header`, `Tabs`, `Notice`, `Footer`, `Hold`, `Again`, `Spark`, `meter` |
+| `keys` | One keyboard: Esc steps back then closes, Tab/Shift+Tab and 1-9 switch tabs, `/` filters, letters are the app's own but never fire with Ctrl/Alt/Super held or on key repeat |
+| `boot` | Startup: `--version`, the application, joining the one-drawer group, SIGTERM, the message loop, config watches that follow stowed symlinks |
+
+Without it: `palette` (the colors, held to readable contrast by tests, for
+a drawer drawn another way), `link` (a daemon subscription that reconnects
+and skips lines it cannot read), `control` (one copy per runtime folder, a
+control socket, and handing a second launch's request to the first) and
+`setup` (below).
+
+`tools/open-cost` measures what opening a running drawer costs:
+
+```sh
+tools/open-cost --process tannoy-board --show 'tannoy show' --hide 'tannoy hide'
+```
+
+## Starting at login
+
+`setup` writes systemd user units (Linux, no GTK), so every app's `setup`
+writes the same kind of file. A `Unit` describes one; `render` is the file.
+
+```rust
+use bar_anchor::setup::{self, KillMode, Start, Unit};
+
+let daemon = Unit {
+    documentation: Some("https://github.com/NathanielInman/tannoy".into()),
+    kill_mode: Some(KillMode::Process),
+    exit_75: true, // another daemon holds the lock: stop, not a failure
+    ..Unit::new("tannoy.service", "Tannoy: now playing for waybar",
+                setup::command(&exe, &["daemon"]))
+};
+if setup::user_manager() {
+    setup::install(&[daemon], Start::Restart)?; // or No, Enable, Now
+}
+setup::remove(&["tannoy.service"])?;            // for `setup --uninstall`
+```
+
+`Unit::new` starts with the session's defaults: `PartOf=` and `After=`
+`graphical-session.target`, `Restart=on-failure`, `RestartSec=2` and
+`WantedBy=graphical-session.target`. The fields cover `Wants=`,
+`Requisite=graphical-session.target`, `Restart=always`, `KillMode=`,
+`TimeoutStopSec=` and a comment above each group. `unit_dir()` honors
+`XDG_CONFIG_HOME`. `install` fails when `daemon-reload` or `enable` does, but
+not when a unit won't start (a drawer outside a graphical session can't);
+systemctl says why.
+
+## CI libraries
+
+Ubuntu 24.04 doesn't package gtk4-layer-shell. The `gtk4-layer-shell` action
+builds it into `/usr/local`, after dropping apt mirrors that don't resolve
+(a dead Azure mirror once made this step take half an hour), and sets
+`PKG_CONFIG_PATH` and `LD_LIBRARY_PATH` for the rest of the job.
+
+```yaml
+- uses: NathanielInman/bar-anchor/.github/actions/gtk4-layer-shell@v0.4.0
+  with:
+    version: v1.3.0                 # the default; checked against its commit
+    packages: libgtk-4-bin          # more apt packages, if any
+```
+
+## Releases
+
+`.github/workflows/release.yml` is the release every app shares. An app's own
+`release.yml` calls it on a `v*` tag. It checks that the tag is the Cargo
+workspace version, builds each target (aarch64 Linux on GitHub's arm runner),
+packs `<name>-<target>.tar.gz` (`.zip` on Windows unless
+`windows-archive: tar.gz`) with the binaries, README.md, LICENSE and whatever
+`include` names, writes `SHA256SUMS` and runs `gh release create
+--verify-tag`. Only that last job may write. A run that isn't on a tag builds
+the archives and publishes nothing.
+
+```yaml
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  release:
+    uses: NathanielInman/bar-anchor/.github/workflows/release.yml@v0.4.0
+    permissions:
+      contents: write
+    with:
+      name: tannoy
+      bins: tannoy tannoy-board
+      build-args: -p tannoy -p tannoy-board
+      include: packaging/completions packaging/man packaging/systemd packaging/examples
+      test: true
+```
+
+Inputs, besides `name`, `bins` and `build-args`: `title` (the release's name;
+`name` capitalized by default), `linux-targets`, `macos-targets`,
+`windows-targets`, `macos-bins`/`windows-bins` and
+`macos-build-args`/`windows-build-args` when those platforms ship something
+else, `include` and `linux-include`, `package-script` (bash run before the
+archive is made, with `TARGET`, `OUT` and `DIST` set), `notes-file`
+(`docs/releases/{version}.md`; empty generates notes), `test` and
+`test-args`, `layer-shell`, `layer-shell-version`, `apt-packages`, `cache`
+and `windows-archive`. Outputs: `version` (`1.2.3`) and `tag` (`v1.2.3`).
+
+Tender writes its own notes:
+
+```yaml
+    with:
+      name: tender
+      bins: tender tender-board
+      notes-file: docs/releases/{version}.md
+      test: true
+```
+
+Switchyard ships a tray app on macOS and Windows, then commits its package
+manifests in a job of its own, as whoever pushed the tag:
+
+```yaml
+jobs:
+  release:
+    uses: NathanielInman/bar-anchor/.github/workflows/release.yml@v0.4.0
+    permissions:
+      contents: write
+    with:
+      name: switchyard
+      bins: yard yard-board
+      build-args: -p yard -p yard-board
+      macos-targets: aarch64-apple-darwin x86_64-apple-darwin
+      macos-bins: yard yard-tray
+      macos-build-args: -p yard -p yard-tray
+      windows-targets: x86_64-pc-windows-msvc
+      windows-bins: yard yard-tray
+      windows-build-args: -p yard -p yard-tray
+  manifests:
+    needs: release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+      # The archives and SHA256SUMS.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: switchyard-*
+          path: artifacts
+          merge-multiple: true
+      - env:
+          VERSION: ${{ needs.release.outputs.version }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          # packaging/render.py "$VERSION" ... as before, then:
+          git config user.name "$GITHUB_ACTOR"
+          git config user.email "$GITHUB_ACTOR_ID+$GITHUB_ACTOR@users.noreply.github.com"
+          git add Formula bucket packaging/aur
+          git commit -m "chore(release): update package manifests for $TAG" || exit 0
+          git push origin main
+```
+
+The workflow fetches the `gtk4-layer-shell` action from its own commit, so
+the tag in `uses:` pins both.
+
+## The pre-push hook
+
+`tools/pre-push` is the hook every app runs: rustfmt, then clippy for each
+platform in `docs/assets/suite.toml` (`checked`, else `platforms`; all three
+without the file), the host natively and the rest with `--target`, under
+`lowprio` when it's there. Apps copy it verbatim and change it here:
+
+```sh
+cp ../bar-anchor/tools/pre-push .githooks/pre-push
+git config core.hooksPath .githooks
+```
 
 ## Changing it
 
