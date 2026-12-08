@@ -33,6 +33,8 @@ pub mod palette;
 mod place;
 #[cfg(unix)]
 pub mod press;
+#[cfg(all(target_os = "linux", feature = "gtk"))]
+pub mod stage;
 pub mod sway;
 #[cfg(test)]
 mod testing;
